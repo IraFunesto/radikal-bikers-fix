@@ -1,0 +1,14 @@
+# file compilati
+*.dll
+*.o
+*.exe
+# file del gioco, musica e registrazioni: non vanno pubblicati
+*.wav
+*.mp3
+*.m4a
+musica/
+estrazione/
+radikalb.dat
+radikalb_fix.ini
+*.log
+__pycache__/
