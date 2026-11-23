@@ -42,6 +42,7 @@ cut = [int(round((p - start0) * 48)) for p in pos] + [len(out)]
 lines = ["%s %02X %d %d" % (fn, pid, cut[k], cut[k + 1] - cut[k]) for k, pid in enumerate(ids)] + ["loop %s 0" % fn]
 bt = os.path.join(M, "brani.txt")
 old = [l for l in open(bt).read().splitlines() if fn not in l]
-open(bt, "w").write("\n".join(old[:1] + lines + old[1:]) + "\n")
-print("gain %.2f, %d pieces, %.2f s (from %.3f to %.3f s of the recording), %d unsure positions interpolated"
+head = [l for l in old if l.startswith("#")]; rest = [l for l in old if not l.startswith("#")]
+open(bt, "w").write("\n".join(head + lines + rest) + "\n")
+print("guadagno / gain %.2f, %d pezzi / pieces, %.2f s (from %.3f to %.3f s of the recording), %d unsure positions interpolated"
       % (g, len(ids), len(out) / 48000, start0 / 1000, end41 / 1000, (~good).sum()))

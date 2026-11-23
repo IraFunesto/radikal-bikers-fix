@@ -1,8 +1,9 @@
-# file compilati
+# file compilati / build output
 *.dll
 *.o
 *.exe
 # file del gioco, musica e registrazioni: non vanno pubblicati
+# game files, music and recordings: never published
 *.wav
 *.mp3
 *.m4a

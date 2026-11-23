@@ -62,6 +62,7 @@ def main(d):
         print("%-18s %3d pieces  %6.1f s" % (name, len(ids), outn / OUT_RATE))
     with open(os.path.join(d, "brani.txt"), "w") as f:
         f.write("# file  pezzo  inizio  durata   (frame a 48000 Hz) - generato da makebrani.py\n")
+        f.write("# file  piece  start   length   (48000 Hz frames) - made by makebrani.py; 'loop <file> <n>' = loop point\n")
         f.write("\n".join(index) + "\n")
 
 if __name__ == "__main__": main(sys.argv[1])

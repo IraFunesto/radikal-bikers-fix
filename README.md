@@ -1,11 +1,16 @@
 # Radikal Bikers Fix
 
+**[Italiano](#italiano) · [English](#english)**
+
+---
+
+<a name="italiano"></a>
+## Italiano
+
 Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 1998), il `radikalb.exe` che emula la scheda arcade.
 È tutto in un unico file, `DSOUND.dll`, da copiare nella cartella del gioco: l'eseguibile non viene modificato.
 
-*English summary at the bottom.*
-
-## Cosa fa
+### Cosa fa
 
 **Video**
 - Qualsiasi risoluzione e rapporto d'aspetto (16:9, 21:9, 32:9…) senza stiramenti: l'immagine viene allargata, non deformata.
@@ -27,20 +32,20 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - Musica esterna: la musica viene suonata dal DLL da file WAV invece che dal processore sonoro emulato, senza scatti tra un pezzo e l'altro. Ogni colonna sonora può essere un unico file e può essere sostituita con una registrazione migliore.
 - Volume della musica regolabile dal launcher.
 
-## Requisiti
+### Requisiti
 
 - La versione PC di Radikal Bikers (`radikalb.exe`). **I file del gioco non sono inclusi.**
 - Windows 10 o 11.
 - Consigliato: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) versione 2.87.6 o successiva. Le versioni più vecchie si bloccano con alcuni programmi di registrazione video (per esempio Action!).
 - Per estrarre la musica: [Python 3](https://www.python.org/) con `numpy` e `scipy` (`pip install numpy scipy`).
 
-## Installazione
+### Installazione
 
 1. Scarica `DSOUND.dll` dalla pagina [Releases](../../releases) (oppure compilalo, vedi sotto).
 2. Copialo nella cartella del gioco, accanto a `radikalb.exe`.
 3. Avvia il gioco: si apre il nuovo launcher. Le impostazioni vengono salvate in `radikalb_fix.ini`.
 
-### Musica esterna (facoltativa ma consigliata)
+#### Musica esterna (facoltativa ma consigliata)
 
 La musica non è inclusa: si estrae dal proprio gioco con lo script apposito.
 
@@ -60,7 +65,7 @@ Finché il gioco segue la sequenza del brano, il file viene suonato di seguito, 
 python tools\ytbuild.py registrazione.wav "C:\percorso\del\gioco\musica"
 ```
 
-## Gioco online
+### Gioco online
 
 1. Entrambi i PC devono avere **la stessa versione** di `DSOUND.dll`.
 2. Nel launcher, sezione collegamento:
@@ -68,7 +73,7 @@ python tools\ytbuild.py registrazione.wav "C:\percorso\del\gioco\musica"
    - l'altro sceglie **Unisciti a un host (Cabinato 2)** e scrive l'indirizzo dell'host.
 3. La porta predefinita è la UDP 27500. In rete locale o con una VPN (per esempio Radmin VPN) non serve aprire porte sul router.
 
-## Opzioni in `radikalb_fix.ini`
+### Opzioni in `radikalb_fix.ini`
 
 | Sezione | Chiave | Significato |
 |---|---|---|
@@ -83,7 +88,7 @@ python tools\ytbuild.py registrazione.wav "C:\percorso\del\gioco\musica"
 
 Il resto si imposta dal launcher.
 
-## Compilare
+### Compilare
 
 Serve [MinGW-w64](https://www.mingw-w64.org/) a 32 bit (`i686-w64-mingw32-gcc` nel PATH):
 
@@ -93,26 +98,124 @@ build.bat
 
 `src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`), quindi si compila un solo file.
 
-## Come funziona, in breve
+### Come funziona, in breve
 
 - `dsound_proxy.c`: proxy di `DSOUND.dll`. Al caricamento corregge la proiezione 3D per il rapporto d'aspetto, la distanza di visuale, il cielo e l'audio. Inoltra a `dsound.dll` di sistema.
 - `input_launcher.c`: launcher, rimappatura dei comandi, joypad, finestre e monitor.
 - `link.c`: emulazione del chip seriale Gaelco. Le letture del chip nella ROM 68020 vengono deviate verso piccole routine, e il DLL scambia i byte tramite memoria condivisa (stesso PC) o UDP (rete). La sincronizzazione dei fotogrammi passa fuori banda, con un margine di anticipo, per restare a 60 fps anche con il ping.
 - `music.c`: lettore musicale esterno. Intercetta i comandi musicali che il 68020 manda al processore sonoro, lascia al processore sonoro gli effetti e suona la musica da file con un proprio buffer DirectSound.
 
-## Avvertenze
+### Avvertenze
 
 Progetto amatoriale, non ufficiale e non collegato a Gaelco. Non contiene file del gioco, ROM o musica. Usalo solo con una copia del gioco che possiedi.
 
+L'interfaccia del launcher per ora è in italiano.
+
 ---
 
-## English summary
+<a name="english"></a>
+## English
 
-Unofficial fixes for the PC version of **Radikal Bikers** (Gaelco, 1998), packed in a single `DSOUND.dll` that you drop next to `radikalb.exe`:
+Fixes and improvements for the PC version of **Radikal Bikers** (Gaelco, 1998), the `radikalb.exe` that emulates the arcade board.
+Everything is in a single file, `DSOUND.dll`, that you copy into the game folder: the executable is not modified.
 
-- correct aspect ratio at any resolution, with optional black bars, and monitor/borderless choice;
-- new launcher, remappable controls, modern gamepads with analog steering;
-- two-cabinet link: online/LAN (host/join over UDP, works over VPNs) or two copies on the same PC with separate screens and pads;
-- continuous audio streaming and an external music player that plays whole soundtracks from WAV files (`tools/estrai_musica.py` extracts them from your own copy of the game).
+### Features
 
-No game files, ROMs or music are included. Build with `build.bat` (32-bit MinGW-w64).
+**Video**
+- Any resolution and aspect ratio (16:9, 21:9, 32:9…) without stretching: the picture is widened, not distorted.
+- Optional aspect ratio with black bars (for example 21:9 on a 1920×1080 screen).
+- Fullscreen, windowed or borderless window, on the monitor you choose.
+
+**Launcher and controls**
+- New launcher in place of the old setup dialog.
+- Keyboard keys and gamepad buttons can be remapped for every action.
+- Modern gamepads: XInput (Xbox and compatible) and Windows joysticks (DualSense, DualShock 4 and others). Analog handlebars with the left stick.
+
+**Two-player (cabinet link)**
+- Emulates the serial link between two cabinets, as in the arcade.
+- **Online / LAN:** one PC hosts (Cabinet 1) and the other joins with the host's address (Cabinet 2). Also works over a VPN such as Radmin. Tested at 60 fps with 36 ms ping.
+- **Same PC:** two copies of the game, each with its own screen, aspect ratio and gamepad. The cabinet number is assigned automatically by start order.
+
+**Audio**
+- Continuous audio: no dropouts when the game hitches briefly.
+- External music: the DLL plays the music from WAV files instead of the emulated sound CPU, with no stutter between pieces. Each soundtrack can be a single file and can be replaced with a better recording.
+- Music volume adjustable from the launcher.
+
+### Requirements
+
+- The PC version of Radikal Bikers (`radikalb.exe`). **Game files are not included.**
+- Windows 10 or 11.
+- Recommended: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) version 2.87.6 or later. Older versions crash with some video recording tools (for example Action!).
+- To extract the music: [Python 3](https://www.python.org/) with `numpy` and `scipy` (`pip install numpy scipy`).
+
+### Installation
+
+1. Download `DSOUND.dll` from the [Releases](../../releases) page (or build it, see below).
+2. Copy it into the game folder, next to `radikalb.exe`.
+3. Start the game: the new launcher opens. Settings are saved in `radikalb_fix.ini`.
+
+#### External music (optional but recommended)
+
+The music is not included: you extract it from your own copy of the game with the provided script.
+
+```
+python tools\estrai_musica.py "C:\path\to\the\game"
+```
+
+The game starts muted, plays every sound on its own and the DLL saves it. It takes about 20-30 minutes; then the game is closed and the `musica` folder is created with:
+- `snd_XX.wav`: the individual music pieces;
+- `brano_*.wav` and `brani.txt`: the whole soundtracks, in the order the game plays them (taken from the ROM tables).
+
+While the game follows the soundtrack's sequence, the file plays straight through, with no joins. On scene changes (end of race, menus, pause) the DLL follows the game's commands.
+
+**Replacing a soundtrack with a recording.** `tools/ytbuild.py` aligns a 48 kHz WAV recording of the Diavola race music ("I'm the Pizza Man") to the game's pieces and writes `brano_gara_diavola.wav` and its lines in `brani.txt`:
+
+```
+python tools\ytbuild.py recording.wav "C:\path\to\the\game\musica"
+```
+
+### Online play
+
+1. Both PCs must have **the same version** of `DSOUND.dll`.
+2. In the launcher, link section:
+   - the host chooses **Ospita la partita (Cabinato 1)** ("Host the game, Cabinet 1");
+   - the other player chooses **Unisciti a un host (Cabinato 2)** ("Join a host, Cabinet 2") and enters the host's address.
+3. The default port is UDP 27500. On a local network or over a VPN (for example Radmin VPN) no router ports need to be opened.
+
+### Options in `radikalb_fix.ini`
+
+| Section | Key | Meaning |
+|---|---|---|
+| `[Audio]` | `Stream=1` | continuous audio (0 = original behaviour) |
+| `[Audio]` | `ExternalMusic=1` | music from the `musica` folder (0 = original music) |
+| `[Audio]` | `WholeTracks=1` | use the whole soundtracks `brano_*.wav` (0 = pieces only) |
+| `[Audio]` | `MusicVolume=100` | music volume in percent, 0 to 200 |
+| `[Link]` | `Id` | 0 = off, 1 or 2 = this cabinet's number |
+| `[Link]` | `Mode` | `udp` (other PC) or `local` (other copy on the same PC) |
+| `[Link]` | `Port`, `Peer` | UDP port and address of the other PC |
+| `[Link]` | `MaxLead` | how many frames one cabinet may run ahead of the other (6 online, 2 local) |
+
+Everything else is set in the launcher.
+
+### Building
+
+You need 32-bit [MinGW-w64](https://www.mingw-w64.org/) (`i686-w64-mingw32-gcc` in the PATH):
+
+```
+build.bat
+```
+
+`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`), so only one file is compiled.
+
+### How it works, in short
+
+- `dsound_proxy.c`: `DSOUND.dll` proxy. On load it fixes the 3D projection for the aspect ratio, the draw distance, the sky and the audio. It forwards to the system `dsound.dll`.
+- `input_launcher.c`: launcher, control remapping, gamepads, windows and monitors.
+- `link.c`: emulation of the Gaelco serial chip. The chip reads in the 68020 ROM are redirected to small routines, and the DLL exchanges the bytes through shared memory (same PC) or UDP (network). Frame sync travels out of band, with a lead margin, to stay at 60 fps even with ping.
+- `music.c`: external music player. It intercepts the music commands the 68020 sends to the sound CPU, leaves the sound effects to the sound CPU, and plays the music from files with its own DirectSound buffer.
+
+### Disclaimer
+
+Hobby project, unofficial and not affiliated with Gaelco. It contains no game files, ROMs or music. Use it only with a copy of the game you own.
+
+The launcher interface is currently in Italian.
