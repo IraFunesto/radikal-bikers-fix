@@ -44,8 +44,11 @@
 /* ------------------------------------------------------------------ actions */
 enum { A_ACCEL, A_BRAKE, A_UP, A_VIEW, A_LEFT, A_RIGHT, A_START, A_COIN, A_PAUSE, NACT };
 static const int      kGameVk[NACT]  = { VK_LCONTROL, VK_LMENU, VK_DOWN, VK_SPACE, VK_LEFT, VK_RIGHT, '1', '5', 'P' };
-static const wchar_t* kActName[NACT] = { L"Accelera", L"Frena", L"Manubrio su", L"Cambia visuale",
-                                         L"Sterza a sinistra", L"Sterza a destra", L"Start", L"Gettone", L"Pausa" };
+static const wchar_t* kActNameIt[NACT] = { L"Accelera", L"Frena", L"Manubrio su", L"Cambia visuale",
+                                           L"Sterza a sinistra", L"Sterza a destra", L"Start", L"Gettone", L"Pausa" };
+static const wchar_t* kActNameEn[NACT] = { L"Accelerate", L"Brake", L"Handlebars up", L"Change view",
+                                           L"Steer left", L"Steer right", L"Start", L"Coin", L"Pause" };
+#define kActName (g_lang ? kActNameEn : kActNameIt)
 static const char*    kActKey[NACT]  = { "Accelerate", "Brake", "HandlebarsUp", "View", "Left", "Right",
                                          "Start", "Coin", "Pause" };
 
@@ -64,6 +67,7 @@ static struct {
     int padDev;                             /* 0 auto, 1..4 XInput slot, 100+n joystick n */
     char padDevName[80];
     int musVol;                             /* music volume, percent (external music) */
+    int lang;                               /* launcher language: 0 auto (Windows), 1 Italian, 2 English */
     int linkId, linkUdp, linkPort;          /* cabinet link: 0 off / 1 / 2; udp = other PC */
     char linkPeer[64];                      /* other PC's address (udp) */
 } g_cfg;
@@ -72,8 +76,11 @@ static char g_ini[MAX_PATH];
 static int g_profile;                       /* 2 = second copy on this PC: own settings */
 
 static const float kAspect[] = { 0.0f, 4.0f / 3.0f, 16.0f / 10.0f, 16.0f / 9.0f, 64.0f / 27.0f, 32.0f / 9.0f };
-static const wchar_t* kAspectName[] = { L"Automatico (come lo schermo)", L"4:3 (originale)", L"16:10", L"16:9",
-                                        L"21:9", L"32:9" };
+static const wchar_t* kAspectNameIt[] = { L"Automatico (come lo schermo)", L"4:3 (originale)", L"16:10", L"16:9",
+                                          L"21:9", L"32:9" };
+static const wchar_t* kAspectNameEn[] = { L"Automatic (same as the screen)", L"4:3 (original)", L"16:10", L"16:9",
+                                          L"21:9", L"32:9" };
+#define kAspectName (g_lang ? kAspectNameEn : kAspectNameIt)
 #define NASPECT 6
 
 static void CfgDefaults(void) {
@@ -124,6 +131,11 @@ static void CfgLoadProfile(void) {
     (void)key; (void)pad;
 }
 
+/* language: chosen in the launcher, else the Windows display language */
+static void LangApply(void) {
+    g_lang = g_cfg.lang == 1 ? 0 : g_cfg.lang == 2 ? 1 : PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_ITALIAN;
+}
+
 static void CfgLoad(void) {
     char* p;
     GetModuleFileNameA(NULL, g_ini, MAX_PATH);
@@ -131,6 +143,10 @@ static void CfgLoad(void) {
     CfgDefaults();
     CfgLoadProfile();
     char mode[16], peer[64];
+    char lang[16];
+    GetPrivateProfileStringA("Launcher", "Language", "auto", lang, sizeof lang, g_ini);
+    g_cfg.lang = !lstrcmpiA(lang, "it") ? 1 : !lstrcmpiA(lang, "en") ? 2 : 0;
+    LangApply();
     g_cfg.musVol = GetPrivateProfileIntA("Audio", "MusicVolume", 100, g_ini);
     if (g_cfg.musVol < 0 || g_cfg.musVol > 200) g_cfg.musVol = 100;
     g_cfg.linkId = GetPrivateProfileIntA("Link", "Id", 0, g_ini);
@@ -170,6 +186,7 @@ static void CfgSaveProfile(void) {
 static void CfgSave(void) {
     CfgSaveProfile();
     PutInt("Audio", "MusicVolume", g_cfg.musVol);
+    WritePrivateProfileStringA("Launcher", "Language", g_cfg.lang == 1 ? "it" : g_cfg.lang == 2 ? "en" : "auto", g_ini);
     PutInt("Link", "Id", g_cfg.linkId);
     WritePrivateProfileStringA("Link", "Mode", g_cfg.linkUdp ? "udp" : "local", g_ini);
     PutInt("Link", "Port", g_cfg.linkPort);
@@ -217,7 +234,7 @@ static void XApply(DWORD slot, int announce) {
     m |= StickBits(lx, ly);
     g_pad.mask = (LONG)m; g_pad.raw = 0;
     g_pad.lx1000 = (LONG)(fmaxf(-1.0f, fminf(1.0f, lx)) * 1000.0f);
-    if (announce) wsprintfW(g_pad.name, L"Controller Xbox / XInput n.%u", (unsigned)slot + 1);
+    if (announce) wsprintfW(g_pad.name, TR(L"Controller Xbox / XInput n.%u", L"Xbox / XInput controller #%u"), (unsigned)slot + 1);
 }
 
 /* the device the user picked: 0 automatic, 1..4 XInput slot, 100+n joystick n */
@@ -414,46 +431,56 @@ static void __cdecl InputWrapper(void) {
 
 /* ------------------------------------------------------------------ names */
 static void KeyName(int vk, wchar_t* out, int n) {
-    static const struct { int vk; const wchar_t* s; } k[] = {
-        { VK_LCONTROL, L"Ctrl sinistro" }, { VK_RCONTROL, L"Ctrl destro" }, { VK_LMENU, L"Alt sinistro" },
-        { VK_RMENU, L"Alt destro (AltGr)" }, { VK_LSHIFT, L"Shift sinistro" }, { VK_RSHIFT, L"Shift destro" },
-        { VK_LEFT, L"Freccia sinistra" }, { VK_RIGHT, L"Freccia destra" }, { VK_UP, L"Freccia su" },
-        { VK_DOWN, L"Freccia giù" }, { VK_SPACE, L"Spazio" }, { VK_RETURN, L"Invio" },
-        { VK_BACK, L"Backspace" }, { VK_TAB, L"Tab" }, { VK_INSERT, L"Ins" }, { VK_DELETE, L"Canc" },
-        { VK_HOME, L"Home" }, { VK_END, L"Fine" }, { VK_PRIOR, L"Pag su" }, { VK_NEXT, L"Pag giù" } };
+    static const struct { int vk; const wchar_t *it, *en; } k[] = {
+        { VK_LCONTROL, L"Ctrl sinistro", L"Left Ctrl" }, { VK_RCONTROL, L"Ctrl destro", L"Right Ctrl" },
+        { VK_LMENU, L"Alt sinistro", L"Left Alt" }, { VK_RMENU, L"Alt destro (AltGr)", L"Right Alt (AltGr)" },
+        { VK_LSHIFT, L"Shift sinistro", L"Left Shift" }, { VK_RSHIFT, L"Shift destro", L"Right Shift" },
+        { VK_LEFT, L"Freccia sinistra", L"Left arrow" }, { VK_RIGHT, L"Freccia destra", L"Right arrow" },
+        { VK_UP, L"Freccia su", L"Up arrow" }, { VK_DOWN, L"Freccia giù", L"Down arrow" },
+        { VK_SPACE, L"Spazio", L"Space" }, { VK_RETURN, L"Invio", L"Enter" },
+        { VK_BACK, L"Backspace", L"Backspace" }, { VK_TAB, L"Tab", L"Tab" }, { VK_INSERT, L"Ins", L"Insert" },
+        { VK_DELETE, L"Canc", L"Delete" }, { VK_HOME, L"Home", L"Home" }, { VK_END, L"Fine", L"End" },
+        { VK_PRIOR, L"Pag su", L"Page Up" }, { VK_NEXT, L"Pag giù", L"Page Down" } };
     if (!vk) { lstrcpynW(out, L"—", n); return; }
-    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) if (k[i].vk == vk) { lstrcpynW(out, k[i].s, n); return; }
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) if (k[i].vk == vk) { lstrcpynW(out, TR(k[i].it, k[i].en), n); return; }
     if (vk >= VK_F1 && vk <= VK_F24) { wsprintfW(out, L"F%d", vk - VK_F1 + 1); return; }
-    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) { wsprintfW(out, L"Tastierino %d", vk - VK_NUMPAD0); return; }
+    if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) { wsprintfW(out, TR(L"Tastierino %d", L"Numpad %d"), vk - VK_NUMPAD0); return; }
     UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
     if (sc && GetKeyNameTextW((LONG)(sc << 16), out, n) > 0) return;
-    wsprintfW(out, L"Tasto 0x%02X", vk);
+    wsprintfW(out, TR(L"Tasto 0x%02X", L"Key 0x%02X"), vk);
 }
 
 static void PadName(int c, wchar_t* out, int n) {
-    static const wchar_t* nm[] = { L"—", L"A / Croce", L"B / Cerchio", L"X / Quadrato", L"Y / Triangolo",
+    static const wchar_t* nmIt[] = { L"—", L"A / Croce", L"B / Cerchio", L"X / Quadrato", L"Y / Triangolo",
         L"LB / L1", L"RB / R1", L"LT / L2", L"RT / R2", L"Back / Create", L"Start / Options", L"L3 (stick sx)",
         L"R3 (stick dx)", L"Croce direz. su", L"Croce direz. giù", L"Croce direz. sinistra",
         L"Croce direz. destra", L"Guide / PS", L"Touchpad", L"?", L"Stick sx a sinistra", L"Stick sx a destra",
         L"Stick sx su", L"Stick sx giù" };
-    if (c >= 100) { wsprintfW(out, L"Pulsante %d", c - 100); return; }
-    lstrcpynW(out, (c >= 0 && c < (int)(sizeof(nm) / sizeof(nm[0]))) ? nm[c] : L"?", n);
+    static const wchar_t* nmEn[] = { L"—", L"A / Cross", L"B / Circle", L"X / Square", L"Y / Triangle",
+        L"LB / L1", L"RB / R1", L"LT / L2", L"RT / R2", L"Back / Create", L"Start / Options", L"L3 (left stick)",
+        L"R3 (right stick)", L"D-pad up", L"D-pad down", L"D-pad left",
+        L"D-pad right", L"Guide / PS", L"Touchpad", L"?", L"Left stick left", L"Left stick right",
+        L"Left stick up", L"Left stick down" };
+    const wchar_t** nm = g_lang ? nmEn : nmIt;
+    if (c >= 100) { wsprintfW(out, TR(L"Pulsante %d", L"Button %d"), c - 100); return; }
+    lstrcpynW(out, (c >= 0 && c < (int)(sizeof(nmIt) / sizeof(nmIt[0]))) ? nm[c] : L"?", n);
 }
 
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
-       ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL,
+       ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG,
        ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
     HWND wnd, res, full, win, steer, dz, padname, hint, keyBtn[NACT], padBtn[NACT];
     HWND lkId, lkMode, lkPeer, lkPort, lkInfo, lkPeerLbl, lkPortLbl;
-    HWND bord, aspect, mon, vinfo, padDev, musVol;
+    HWND bord, aspect, mon, vinfo, padDev, musVol, lang;
     int nmon; RECT monRc[8]; char monName[8][40];
     HFONT font, bold;
-    int result;                 /* 0 running, 1 play, 2 quit */
+    int result;                 /* 0 running, 1 play, 2 quit, 3 rebuild (language changed) */
     int capture;                /* 0 none, 1 key, 2 pad */
     int capAct;
+    LONG padShown;              /* pad state shown next to "Joypad:" (-1 = redraw) */
     BYTE keyBase[256];
     LONG padBase, rawBase;
     int resW[64], resH[64], resFmt[64], nres;
@@ -462,10 +489,10 @@ static struct {
 static void LRefreshButtons(void) {
     wchar_t s[96];
     for (int a = 0; a < NACT; a++) {
-        if (L.capture == 1 && L.capAct == a) lstrcpyW(s, L"Premi un tasto...");
+        if (L.capture == 1 && L.capAct == a) lstrcpyW(s, TR(L"Premi un tasto...", L"Press a key..."));
         else KeyName(g_cfg.key[a], s, 96);
         SetWindowTextW(L.keyBtn[a], s);
-        if (L.capture == 2 && L.capAct == a) lstrcpyW(s, L"Premi un pulsante...");
+        if (L.capture == 2 && L.capAct == a) lstrcpyW(s, TR(L"Premi un pulsante...", L"Press a button..."));
         else PadName(g_cfg.pad[a], s, 96);
         SetWindowTextW(L.padBtn[a], s);
     }
@@ -475,15 +502,18 @@ static void LStartCapture(int kind, int act) {
     L.capture = kind; L.capAct = act;
     for (int vk = 0; vk < 256; vk++) L.keyBase[vk] = (g_realGAKS(vk) & 0x8000) ? 1 : 0;
     L.padBase = g_pad.mask; L.rawBase = g_pad.raw;
-    SetWindowTextW(L.hint, kind == 1 ? L"Premi il tasto da assegnare.  Esc = annulla,  Canc = nessun tasto."
-                                     : L"Premi il pulsante del joypad.  Esc = annulla,  Canc = nessun pulsante.");
+    SetWindowTextW(L.hint, kind == 1 ? TR(L"Premi il tasto da assegnare.  Esc = annulla,  Canc = nessun tasto.",
+                                          L"Press the key to assign.  Esc = cancel,  Delete = no key.")
+                                     : TR(L"Premi il pulsante del joypad.  Esc = annulla,  Canc = nessun pulsante.",
+                                          L"Press the gamepad button.  Esc = cancel,  Delete = no button."));
     SetFocus(L.wnd);
     LRefreshButtons();
 }
 
 static void LEndCapture(void) {
     L.capture = 0;
-    SetWindowTextW(L.hint, L"Clicca su un tasto o un pulsante per cambiarlo. Lo sterzo analogico usa sempre lo stick sinistro.");
+    SetWindowTextW(L.hint, TR(L"Clicca su un tasto o un pulsante per cambiarlo. Lo sterzo analogico usa sempre lo stick sinistro.",
+                              L"Click a key or button to change it. Analog steering always uses the left stick."));
     LRefreshButtons();
 }
 
@@ -580,7 +610,7 @@ static void LFillPadDevices(void) {
     wchar_t s[128];
     int sel = 0, n = 0;
     SendMessageW(L.padDev, CB_RESETCONTENT, 0, 0);
-    SendMessageW(L.padDev, CB_ADDSTRING, 0, (LPARAM)L"Automatico (il primo trovato)");
+    SendMessageW(L.padDev, CB_ADDSTRING, 0, (LPARAM)TR(L"Automatico (il primo trovato)", L"Automatic (first one found)"));
     SendMessageW(L.padDev, CB_SETITEMDATA, n++, 0);
     int anyX = 0;
     for (DWORD i = 0; i < 4; i++) {
@@ -588,7 +618,8 @@ static void LFillPadDevices(void) {
         int on = g_xget && g_xget(i, &st) == ERROR_SUCCESS;
         if (!on && g_cfg.padDev != (int)i + 1) continue;
         anyX |= on;
-        wsprintfW(s, L"Controller Xbox / XInput n.%u%s", (unsigned)i + 1, on ? L"" : L" (non collegato)");
+        wsprintfW(s, TR(L"Controller Xbox / XInput n.%u%s", L"Xbox / XInput controller #%u%s"), (unsigned)i + 1,
+                  on ? L"" : TR(L" (non collegato)", L" (not connected)"));
         SendMessageW(L.padDev, CB_ADDSTRING, 0, (LPARAM)s);
         SendMessageW(L.padDev, CB_SETITEMDATA, n, i + 1);
         if (g_cfg.padDev == (int)i + 1) sel = n;
@@ -602,7 +633,7 @@ static void LFillPadDevices(void) {
         if (!on && g_cfg.padDev != 100 + (int)i) continue;
         if (on && anyX && JoyIsXInputTwin(caps.szPname) && g_cfg.padDev != 100 + (int)i) continue;
         if (on) wsprintfW(s, L"%s (n.%u)", caps.szPname, i + 1);
-        else wsprintfW(s, L"Joypad n.%u (non collegato)", i + 1);
+        else wsprintfW(s, TR(L"Joypad n.%u (non collegato)", L"Gamepad #%u (not connected)"), i + 1);
         SendMessageW(L.padDev, CB_ADDSTRING, 0, (LPARAM)s);
         SendMessageW(L.padDev, CB_SETITEMDATA, n, 100 + i);
         if (g_cfg.padDev == 100 + (int)i) sel = n;
@@ -635,23 +666,27 @@ static void LVideoInfo(void) {
     EnableWindow(L.mon, disp != 0);
     wchar_t s[200];
     if (disp == 0 && g_profile)
-        lstrcpyW(s, L"Con due copie sullo stesso PC usa \"Senza bordi\" o \"Finestra\".");
+        lstrcpyW(s, TR(L"Con due copie sullo stesso PC usa \"Senza bordi\" o \"Finestra\".",
+                       L"With two copies on the same PC use \"Borderless\" or \"Window\"."));
     else if (!kAspect[a] || !h) {
-        if (disp == 2) wsprintfW(s, L"Tutto il monitor: %d x %d.", w, h);
-        else lstrcpyW(s, L"Immagine a tutto schermo, formato corretto.");
+        if (disp == 2) wsprintfW(s, TR(L"Tutto il monitor: %d x %d.", L"Whole monitor: %d x %d."), w, h);
+        else lstrcpyW(s, TR(L"Immagine a tutto schermo, formato corretto.", L"Full-screen picture, correct proportions."));
     } else {
         float sa = (float)w / h, ta = kAspect[a];
-        const wchar_t* band = ta > sa + 0.01f ? L"bande nere sopra e sotto" : ta < sa - 0.01f ? L"bande nere ai lati" : L"nessuna banda nera";
-        if (disp == 2) wsprintfW(s, L"Tutto il monitor (%d x %d), %s.", w, h, band);
-        else wsprintfW(s, L"Formato %s su %d x %d: %s.", kAspectName[a], w, h, band);
+        const wchar_t* band = ta > sa + 0.01f ? TR(L"bande nere sopra e sotto", L"black bars top and bottom")
+                            : ta < sa - 0.01f ? TR(L"bande nere ai lati", L"black bars at the sides")
+                            : TR(L"nessuna banda nera", L"no black bars");
+        if (disp == 2) wsprintfW(s, TR(L"Tutto il monitor (%d x %d), %s.", L"Whole monitor (%d x %d), %s."), w, h, band);
+        else wsprintfW(s, TR(L"Formato %s su %d x %d: %s.", L"Aspect %s on %d x %d: %s."), kAspectName[a], w, h, band);
     }
     SetWindowTextW(L.vinfo, s);
 }
 
 static void LSetTitle(void) {
     wchar_t s[128];
-    if (g_profile) wsprintfW(s, L"Radikal Bikers – Configurazione – Copia %d (stesso PC)", g_profile);
-    else lstrcpyW(s, L"Radikal Bikers – Configurazione");
+    if (g_profile) wsprintfW(s, TR(L"Radikal Bikers – Configurazione – Copia %d (stesso PC)",
+                                   L"Radikal Bikers – Setup – Copy %d (same PC)"), g_profile);
+    else lstrcpyW(s, TR(L"Radikal Bikers – Configurazione", L"Radikal Bikers – Setup"));
     SetWindowTextW(L.wnd, s);
 }
 
@@ -699,7 +734,7 @@ static void LFillControls(void) {
     SendMessageW(L.mon, CB_RESETCONTENT, 0, 0);
     for (int i = 0; i < L.nmon; i++) {
         wsprintfW(s, L"%d: %d x %d%s", i + 1, L.monRc[i].right - L.monRc[i].left, L.monRc[i].bottom - L.monRc[i].top,
-                  i == 0 ? L" (principale)" : L"");
+                  i == 0 ? TR(L" (principale)", L" (main)") : L"");
         SendMessageW(L.mon, CB_ADDSTRING, 0, (LPARAM)s);
     }
     SendMessageW(L.mon, CB_SETCURSEL, LMonIndex(g_cfg.monitor), 0);
@@ -780,11 +815,11 @@ static void LLinkItems(void) {
     if (g_lkItemsLocal == 0 && sel > 0) g_cfg.linkId = sel;      /* remember 1 / 2 for the network */
     g_lkItemsLocal = local;
     SendMessageW(L.lkId, CB_RESETCONTENT, 0, 0);
-    SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)L"Spento (gioco singolo)");
-    if (local) SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)L"Attivo");
+    SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)TR(L"Spento (gioco singolo)", L"Off (single player)"));
+    if (local) SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)TR(L"Attivo", L"On"));
     else {
-        SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)L"Ospita la partita (Cabinato 1)");
-        SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)L"Unisciti a un host (Cabinato 2)");
+        SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)TR(L"Ospita la partita (Cabinato 1)", L"Host the game (Cabinet 1)"));
+        SendMessageW(L.lkId, CB_ADDSTRING, 0, (LPARAM)TR(L"Unisciti a un host (Cabinato 2)", L"Join a host (Cabinet 2)"));
     }
     SendMessageW(L.lkId, CB_SETCURSEL, !on ? 0 : local ? 1 : (g_cfg.linkId == 2 ? 2 : 1), 0);
 }
@@ -798,30 +833,36 @@ static void LLinkEnable(void) {
     EnableWindow(L.lkMode, on);
     EnableWindow(L.lkPeer, join); EnableWindow(L.lkPeerLbl, join);
     EnableWindow(L.lkPort, on && net); EnableWindow(L.lkPortLbl, on && net);
-    SetWindowTextW(L.lkPeerLbl, L"Indirizzo dell'host:");
+    SetWindowTextW(L.lkPeerLbl, TR(L"Indirizzo dell'host:", L"Host address:"));
     wchar_t s[256];
     char port[16]; GetWindowTextA(L.lkPort, port, sizeof port);
-    if (!on) lstrcpyW(s, L"Spento: si gioca da soli.");
+    if (!on) lstrcpyW(s, TR(L"Spento: si gioca da soli.", L"Off: single player."));
     else if (!net && g_profile)
-        wsprintfW(s, L"Questa e' la copia %d (Cabinato %d). Avvia l'altra copia, anche dalla stessa cartella.", g_profile, g_profile);
-    else if (!net) lstrcpyW(s, L"Avvia due copie (anche dalla stessa cartella): la prima e' il Cabinato 1, la seconda il 2.");
+        wsprintfW(s, TR(L"Questa e' la copia %d (Cabinato %d). Avvia l'altra copia, anche dalla stessa cartella.",
+                        L"This is copy %d (Cabinet %d). Start the other copy, even from the same folder."), g_profile, g_profile);
+    else if (!net) lstrcpyW(s, TR(L"Avvia due copie (anche dalla stessa cartella): la prima e' il Cabinato 1, la seconda il 2.",
+                                  L"Start two copies (even from the same folder): the first is Cabinet 1, the second 2."));
     else if (!join) {
         char ip[160]; LLocalAddresses(ip, sizeof ip);
-        wsprintfW(s, L"Sei l'host: dai a chi si unisce il tuo indirizzo (%S) e la porta %S.", ip[0] ? ip : "sconosciuto", port);
-    } else lstrcpyW(s, L"Scrivi l'indirizzo dell'host (il suo launcher lo mostra) e la stessa porta.");
+        wsprintfW(s, TR(L"Sei l'host: dai a chi si unisce il tuo indirizzo (%S) e la porta %S.",
+                        L"You are the host: give the other player your address (%S) and port %S."),
+                  ip[0] ? ip : (g_lang ? "unknown" : "sconosciuto"), port);
+    } else lstrcpyW(s, TR(L"Scrivi l'indirizzo dell'host (il suo launcher lo mostra) e la stessa porta.",
+                          L"Enter the host's address (its launcher shows it) and the same port."));
     SetWindowTextW(L.lkInfo, s);
 }
 
 static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_TIMER: {
-        static LONG lastConn = -1; static wchar_t lastName[96];
+        static wchar_t lastName[96];
+        LONG lastConn = L.padShown;
         LPollCapture();
         if (g_pad.connected != lastConn || lstrcmpW(lastName, g_pad.name)) {
             wchar_t s[160];
-            lastConn = g_pad.connected; lstrcpyW(lastName, g_pad.name);
-            if (g_pad.connected) wsprintfW(s, L"Collegato: %s", g_pad.name);
-            else lstrcpyW(s, L"Non collegato");
+            L.padShown = g_pad.connected; lstrcpyW(lastName, g_pad.name);
+            if (g_pad.connected) wsprintfW(s, TR(L"Collegato: %s", L"Connected: %s"), g_pad.name);
+            else lstrcpyW(s, TR(L"Non collegato", L"Not connected"));
             SetWindowTextW(L.padname, s);
         }
         return 0;
@@ -839,14 +880,23 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if ((id == ID_RES || id == ID_ASPECT || id == ID_MON) && HIWORD(w) == CBN_SELCHANGE) { LVideoInfo(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_DROPDOWN) { LReadPadDevice(); LFillPadDevices(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_SELCHANGE) { LReadPadDevice(); return 0; }
+        if (id == ID_LANG && HIWORD(w) == CBN_SELCHANGE) {
+            if (L.capture) LEndCapture();
+            LReadControls();
+            g_cfg.lang = (int)SendMessageW(L.lang, CB_GETCURSEL, 0, 0);
+            LangApply();
+            WritePrivateProfileStringA("Launcher", "Language", g_cfg.lang == 1 ? "it" : g_cfg.lang == 2 ? "en" : "auto", g_ini);
+            L.result = 3; DestroyWindow(h); return 0;     /* RunLauncher builds it again in the new language */
+        }
         if (id == ID_PLAY) {
             if (L.capture) return 0;
             LReadControls();
             /* host: no address, it learns the other PC from its first packet */
             if (g_cfg.linkId == 1 && g_cfg.linkUdp) g_cfg.linkPeer[0] = 0;
             if (g_cfg.linkId == 2 && g_cfg.linkUdp && !g_cfg.linkPeer[0]) {
-                MessageBoxW(h, L"Scrivi l'indirizzo dell'host (il suo launcher lo mostra come \"Sei l'host: ...\").",
-                            L"Collegamento", MB_OK | MB_ICONWARNING);
+                MessageBoxW(h, TR(L"Scrivi l'indirizzo dell'host (il suo launcher lo mostra come \"Sei l'host: ...\").",
+                                  L"Enter the host's address (its launcher shows it as \"You are the host: ...\")."),
+                            TR(L"Collegamento", L"Link"), MB_OK | MB_ICONWARNING);
                 return 0;
             }
             if (g_cfg.linkId == 2 && g_cfg.linkUdp) {
@@ -854,8 +904,9 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                 lstrcpynA(ip, g_cfg.linkPeer, sizeof ip);
                 char* c = strchr(ip, ':'); if (c) { *c = 0; port = atoi(c + 1); }
                 if (inet_addr(ip) == INADDR_NONE) {
-                    MessageBoxW(h, L"L'indirizzo dell'host non e' valido.\nScrivilo come 26.28.124.93 oppure 192.168.1.20",
-                                L"Collegamento", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(h, TR(L"L'indirizzo dell'host non e' valido.\nScrivilo come 26.28.124.93 oppure 192.168.1.20",
+                                      L"The host's address is not valid.\nWrite it like 26.28.124.93 or 192.168.1.20"),
+                                TR(L"Collegamento", L"Link"), MB_OK | MB_ICONWARNING);
                     return 0;
                 }
                 /* this PC's own address + same port = talking to itself */
@@ -868,9 +919,11 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                     p = e ? e + 2 : p + len;
                 }
                 if (self && port == g_cfg.linkPort) {
-                    MessageBoxW(h, L"Hai inserito l'indirizzo di QUESTO PC.\n"
-                                   L"Serve l'indirizzo dell'host, cioe' del PC dell'altro giocatore.",
-                                L"Collegamento", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(h, TR(L"Hai inserito l'indirizzo di QUESTO PC.\n"
+                                      L"Serve l'indirizzo dell'host, cioe' del PC dell'altro giocatore.",
+                                      L"You entered the address of THIS PC.\n"
+                                      L"You need the host's address, that is the other player's PC."),
+                                TR(L"Collegamento", L"Link"), MB_OK | MB_ICONWARNING);
                     return 0;
                 }
             }
@@ -907,61 +960,62 @@ static int RunLauncher(void) {
     DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRectEx(&r, st, FALSE, 0);
     int ww = r.right - r.left, wh = r.bottom - r.top;
-    L.wnd = CreateWindowExW(0, wc.lpszClassName, L"Radikal Bikers – Configurazione", st,
+    L.result = 0; L.capture = 0; L.padShown = -1;
+    L.wnd = CreateWindowExW(0, wc.lpszClassName, L"Radikal Bikers", st,
                             (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2,
                             ww, wh, NULL, NULL, wc.hInstance, NULL);
 
     HWND t;
-    t = LMake(L"BUTTON", L"Video e audio", BS_GROUPBOX, S(12), S(8), S(536), S(84 + V), 0);  SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
-    LMake(L"STATIC", L"Risoluzione:", 0, S(26), S(34), S(90), S(20), 0);
+    t = LMake(L"BUTTON", TR(L"Video e audio", L"Video and audio"), BS_GROUPBOX, S(12), S(8), S(536), S(84 + V), 0);  SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
+    LMake(L"STATIC", TR(L"Risoluzione:", L"Resolution:"), 0, S(26), S(34), S(90), S(20), 0);
     L.res  = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(30), S(220), S(300), ID_RES);
-    LMake(L"STATIC", L"Formato:", 0, S(26), S(64), S(90), S(20), 0);
+    LMake(L"STATIC", TR(L"Formato:", L"Aspect:"), 0, S(26), S(64), S(90), S(20), 0);
     L.aspect = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(60), S(220), S(300), ID_ASPECT);
     for (int i = 0; i < NASPECT; i++) SendMessageW(L.aspect, CB_ADDSTRING, 0, (LPARAM)kAspectName[i]);
     LMake(L"STATIC", L"Monitor:", 0, S(26), S(94), S(90), S(20), 0);
     L.mon  = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(90), S(220), S(300), ID_MON);
-    L.full = LMake(L"BUTTON", L"Schermo intero", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, S(360), S(30), S(180), S(22), ID_FULL);
-    L.win  = LMake(L"BUTTON", L"Finestra", BS_AUTORADIOBUTTON, S(360), S(60), S(180), S(22), ID_WIN);
-    L.bord = LMake(L"BUTTON", L"Senza bordi (tutto il monitor)", BS_AUTORADIOBUTTON, S(360), S(90), S(185), S(22), ID_BORD);
+    L.full = LMake(L"BUTTON", TR(L"Schermo intero", L"Fullscreen"), BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, S(360), S(30), S(180), S(22), ID_FULL);
+    L.win  = LMake(L"BUTTON", TR(L"Finestra", L"Window"), BS_AUTORADIOBUTTON, S(360), S(60), S(180), S(22), ID_WIN);
+    L.bord = LMake(L"BUTTON", TR(L"Senza bordi (tutto il monitor)", L"Borderless (whole monitor)"), BS_AUTORADIOBUTTON, S(360), S(90), S(185), S(22), ID_BORD);
     L.vinfo = LMake(L"STATIC", L"", 0, S(26), S(122), S(510), S(20), ID_VINFO);
-    LMake(L"STATIC", L"Volume musica:", 0, S(26), S(154), S(92), S(20), 0);
+    LMake(L"STATIC", TR(L"Volume musica:", L"Music volume:"), 0, S(26), S(154), S(92), S(20), 0);
     L.musVol = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(150), S(120), S(300), ID_MUSVOL);
     for (int i = 0; i <= 20; i++) {
-        wchar_t v[16]; wsprintfW(v, i ? L"%d%%" : L"Spenta", i * 10);
+        wchar_t v[16]; wsprintfW(v, i ? L"%d%%" : TR(L"Spenta", L"Off"), i * 10);
         SendMessageW(L.musVol, CB_ADDSTRING, 0, (LPARAM)v);
     }
-    LMake(L"STATIC", L"(la musica viene dalla cartella \"musica\")", 0, S(250), S(154), S(290), S(20), 0);
+    LMake(L"STATIC", TR(L"(la musica viene dalla cartella \"musica\")", L"(music comes from the \"musica\" folder)"), 0, S(250), S(154), S(290), S(20), 0);
 
-    t = LMake(L"BUTTON", L"Collegamento tra due cabinati (gioco in rete)", BS_GROUPBOX, S(12), S(100 + V), S(536), S(LK - 8), 0);
+    t = LMake(L"BUTTON", TR(L"Collegamento tra due cabinati (gioco in rete)", L"Link between two cabinets (two-player)"), BS_GROUPBOX, S(12), S(100 + V), S(536), S(LK - 8), 0);
     SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
-    LMake(L"STATIC", L"Cabinato:", 0, S(26), S(126 + V), S(90), S(20), 0);
+    LMake(L"STATIC", TR(L"Cabinato:", L"Cabinet:"), 0, S(26), S(126 + V), S(90), S(20), 0);
     L.lkId = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(122 + V), S(220), S(200), ID_LKID);
     L.lkMode = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(360), S(122 + V), S(174), S(200), ID_LKMODE);
-    SendMessageW(L.lkMode, CB_ADDSTRING, 0, (LPARAM)L"Altro PC in rete");
-    SendMessageW(L.lkMode, CB_ADDSTRING, 0, (LPARAM)L"Stesso PC (2 copie)");
-    L.lkPeerLbl = LMake(L"STATIC", L"Indirizzo altro PC:", 0, S(26), S(156 + V), S(120), S(20), 0);
+    SendMessageW(L.lkMode, CB_ADDSTRING, 0, (LPARAM)TR(L"Altro PC in rete", L"Other PC (network)"));
+    SendMessageW(L.lkMode, CB_ADDSTRING, 0, (LPARAM)TR(L"Stesso PC (2 copie)", L"Same PC (2 copies)"));
+    L.lkPeerLbl = LMake(L"STATIC", TR(L"Indirizzo altro PC:", L"Other PC address:"), 0, S(26), S(156 + V), S(120), S(20), 0);
     L.lkPeer = LMake(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, S(150), S(153 + V), S(190), S(24), ID_LKPEER);
-    L.lkPortLbl = LMake(L"STATIC", L"Porta UDP:", 0, S(360), S(156 + V), S(70), S(20), 0);
+    L.lkPortLbl = LMake(L"STATIC", TR(L"Porta UDP:", L"UDP port:"), 0, S(360), S(156 + V), S(70), S(20), 0);
     L.lkPort = LMake(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, S(434), S(153 + V), S(100), S(24), ID_LKPORT);
     SendMessageW(L.lkPeer, EM_SETLIMITTEXT, 60, 0); SendMessageW(L.lkPort, EM_SETLIMITTEXT, 5, 0);
     L.lkInfo = LMake(L"STATIC", L"", 0, S(26), S(186 + V), S(510), S(20), ID_LKINFO);
 
-    t = LMake(L"BUTTON", L"Controlli", BS_GROUPBOX, S(12), S(100 + LK + V), S(536), top - S(100 + LK + V) + NACT * rowH + S(40), 0);
+    t = LMake(L"BUTTON", TR(L"Controlli", L"Controls"), BS_GROUPBOX, S(12), S(100 + LK + V), S(536), top - S(100 + LK + V) + NACT * rowH + S(40), 0);
     SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
-    LMake(L"STATIC", L"Sterzo:", 0, S(26), S(126 + LK + V), S(90), S(20), 0);
+    LMake(L"STATIC", TR(L"Sterzo:", L"Steering:"), 0, S(26), S(126 + LK + V), S(90), S(20), 0);
     L.steer = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(122 + LK + V), S(220), S(200), ID_STEER);
-    SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)L"Tastiera / joypad (analogico)");
+    SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)TR(L"Tastiera / joypad (analogico)", L"Keyboard / gamepad (analog)"));
     SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)L"Mouse");
-    LMake(L"STATIC", L"Zona morta:", 0, S(360), S(126 + LK + V), S(80), S(20), 0);
+    LMake(L"STATIC", TR(L"Zona morta:", L"Dead zone:"), 0, S(360), S(126 + LK + V), S(80), S(20), 0);
     L.dz = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(444), S(122 + LK + V), S(90), S(250), ID_DZ);
     for (int i = 0; i <= 8; i++) { wchar_t s[8]; wsprintfW(s, L"%d%%", i * 5); SendMessageW(L.dz, CB_ADDSTRING, 0, (LPARAM)s); }
-    LMake(L"STATIC", L"Joypad:", 0, S(26), S(160 + LK + V), S(90), S(20), 0);
+    LMake(L"STATIC", TR(L"Joypad:", L"Gamepad:"), 0, S(26), S(160 + LK + V), S(90), S(20), 0);
     L.padDev = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(156 + LK + V), S(220), S(300), ID_PADDEV);
     L.padname = LMake(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, S(360), S(160 + LK + V), S(176), S(20), ID_PADNAME);
 
-    t = LMake(L"STATIC", L"Azione", 0, S(26), top - S(22), S(150), S(20), 0);             SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
-    t = LMake(L"STATIC", L"Tastiera", 0, S(180), top - S(22), S(170), S(20), 0);          SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
-    t = LMake(L"STATIC", L"Joypad", 0, S(360), top - S(22), S(170), S(20), 0);            SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
+    t = LMake(L"STATIC", TR(L"Azione", L"Action"), 0, S(26), top - S(22), S(150), S(20), 0);             SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
+    t = LMake(L"STATIC", TR(L"Tastiera", L"Keyboard"), 0, S(180), top - S(22), S(170), S(20), 0);          SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
+    t = LMake(L"STATIC", TR(L"Joypad", L"Gamepad"), 0, S(360), top - S(22), S(170), S(20), 0);            SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
     for (int a = 0; a < NACT; a++) {
         int y = top + a * rowH;
         LMake(L"STATIC", kActName[a], 0, S(26), y + S(5), S(150), S(20), 0);
@@ -971,9 +1025,14 @@ static int RunLauncher(void) {
     int by = top + NACT * rowH + S(8);
     L.hint = LMake(L"STATIC", L"", 0, S(26), by, S(510), S(20), ID_HINT);
     int bb = H - S(44);
-    LMake(L"BUTTON", L"Ripristina predefiniti", BS_PUSHBUTTON | WS_TABSTOP, S(12), bb, S(170), S(32), ID_DEFAULTS);
-    LMake(L"BUTTON", L"Esci", BS_PUSHBUTTON | WS_TABSTOP, S(318), bb, S(110), S(32), ID_QUIT);
-    t = LMake(L"BUTTON", L"Gioca", BS_PUSHBUTTON | WS_TABSTOP, S(438), bb, S(110), S(32), ID_PLAY);
+    LMake(L"BUTTON", TR(L"Ripristina predefiniti", L"Restore defaults"), BS_PUSHBUTTON | WS_TABSTOP, S(12), bb, S(150), S(32), ID_DEFAULTS);
+    L.lang = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(172), bb + S(5), S(136), S(200), ID_LANG);
+    SendMessageW(L.lang, CB_ADDSTRING, 0, (LPARAM)TR(L"Lingua: automatica", L"Language: automatic"));
+    SendMessageW(L.lang, CB_ADDSTRING, 0, (LPARAM)L"Italiano");
+    SendMessageW(L.lang, CB_ADDSTRING, 0, (LPARAM)L"English");
+    SendMessageW(L.lang, CB_SETCURSEL, g_cfg.lang, 0);
+    LMake(L"BUTTON", TR(L"Esci", L"Quit"), BS_PUSHBUTTON | WS_TABSTOP, S(318), bb, S(110), S(32), ID_QUIT);
+    t = LMake(L"BUTTON", TR(L"Gioca", L"Play"), BS_PUSHBUTTON | WS_TABSTOP, S(438), bb, S(110), S(32), ID_PLAY);
     SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
 #undef S
 
@@ -996,7 +1055,7 @@ static int RunLauncher(void) {
         DispatchMessageW(&msg);
     }
     DeleteObject(L.font); DeleteObject(L.bold);
-    return L.result == 1;
+    return L.result;
 }
 
 /* Apply the chosen settings exactly where the old dialog stored them. */
@@ -1051,7 +1110,8 @@ static INT_PTR WINAPI HookDialogBoxParamA(HINSTANCE inst, LPCSTR tmpl, HWND pare
         LBuildResolutions();
         play = 1;
     } else {
-        play = RunLauncher();
+        do play = RunLauncher(); while (play == 3);        /* 3: language changed, build it again */
+        play = play == 1;
     }
     if (!play) return 2;                    /* IDCANCEL: the game quits */
     CfgSave();

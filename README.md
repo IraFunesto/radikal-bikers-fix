@@ -18,7 +18,7 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - Schermo intero, finestra o finestra senza bordi, sul monitor che scegli.
 
 **Launcher e controlli**
-- Nuovo launcher al posto della vecchia finestra di configurazione.
+- Nuovo launcher al posto della vecchia finestra di configurazione, in italiano o in inglese (casella in basso; in automatico segue la lingua di Windows).
 - Tasti della tastiera e pulsanti del joypad rimappabili per ogni comando.
 - Joypad moderni: XInput (Xbox e compatibili) e joystick di Windows (DualSense, DualShock 4 e altri). Manubrio analogico con la levetta sinistra.
 
@@ -77,6 +77,7 @@ python tools\ytbuild.py registrazione.wav "C:\percorso\del\gioco\musica"
 
 | Sezione | Chiave | Significato |
 |---|---|---|
+| `[Launcher]` | `Language=auto` | lingua del launcher: `auto` (come Windows), `it` o `en` |
 | `[Audio]` | `Stream=1` | audio continuo (0 = comportamento originale) |
 | `[Audio]` | `ExternalMusic=1` | musica dalla cartella `musica` (0 = musica originale) |
 | `[Audio]` | `WholeTracks=1` | usa le colonne sonore intere `brano_*.wav` (0 = solo i frammenti) |
@@ -109,7 +110,6 @@ build.bat
 
 Progetto amatoriale, non ufficiale e non collegato a Gaelco. Non contiene file del gioco, ROM o musica. Usalo solo con una copia del gioco che possiedi.
 
-L'interfaccia del launcher per ora è in italiano.
 
 ---
 
@@ -127,7 +127,7 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - Fullscreen, windowed or borderless window, on the monitor you choose.
 
 **Launcher and controls**
-- New launcher in place of the old setup dialog.
+- New launcher in place of the old setup dialog, in Italian or English (box at the bottom; by default it follows the Windows language).
 - Keyboard keys and gamepad buttons can be remapped for every action.
 - Modern gamepads: XInput (Xbox and compatible) and Windows joysticks (DualSense, DualShock 4 and others). Analog handlebars with the left stick.
 
@@ -178,14 +178,15 @@ python tools\ytbuild.py recording.wav "C:\path\to\the\game\musica"
 
 1. Both PCs must have **the same version** of `DSOUND.dll`.
 2. In the launcher, link section:
-   - the host chooses **Ospita la partita (Cabinato 1)** ("Host the game, Cabinet 1");
-   - the other player chooses **Unisciti a un host (Cabinato 2)** ("Join a host, Cabinet 2") and enters the host's address.
+   - the host chooses **Host the game (Cabinet 1)**;
+   - the other player chooses **Join a host (Cabinet 2)** and enters the host's address.
 3. The default port is UDP 27500. On a local network or over a VPN (for example Radmin VPN) no router ports need to be opened.
 
 ### Options in `radikalb_fix.ini`
 
 | Section | Key | Meaning |
 |---|---|---|
+| `[Launcher]` | `Language=auto` | launcher language: `auto` (same as Windows), `it` or `en` |
 | `[Audio]` | `Stream=1` | continuous audio (0 = original behaviour) |
 | `[Audio]` | `ExternalMusic=1` | music from the `musica` folder (0 = original music) |
 | `[Audio]` | `WholeTracks=1` | use the whole soundtracks `brano_*.wav` (0 = pieces only) |
@@ -218,4 +219,3 @@ build.bat
 
 Hobby project, unofficial and not affiliated with Gaelco. It contains no game files, ROMs or music. Use it only with a copy of the game you own.
 
-The launcher interface is currently in Italian.

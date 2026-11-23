@@ -126,11 +126,15 @@ static volatile DWORD g_lkPktGapMax, g_lkTokGapMax, g_lkFrameMax;
    this PC's own address typed as the other PC): its data would derail the
    game's link protocol (and crash it), so it is ignored, with one warning */
 static DWORD WINAPI LinkSameIdWarning(LPVOID self) {
-    MessageBoxW(NULL, self ? L"Nel launcher hai inserito l'indirizzo di QUESTO PC come \"Indirizzo altro PC\".\n"
-                             L"Serve l'indirizzo dell'altro PC (quello che il suo launcher mostra come \"Il tuo indirizzo\")."
-                           : L"L'altro PC e' impostato con lo stesso numero di cabinato.\n"
-                             L"Su un PC scegli \"Cabinato 1\" e sull'altro \"Cabinato 2\".",
-                L"Radikal Bikers - collegamento", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+    MessageBoxW(NULL, self ? TR(L"Nel launcher hai inserito l'indirizzo di QUESTO PC come indirizzo dell'host.\n"
+                                L"Serve l'indirizzo dell'altro PC (quello che il suo launcher mostra come \"Sei l'host: ...\").",
+                                L"In the launcher you entered the address of THIS PC as the host's address.\n"
+                                L"You need the other PC's address (its launcher shows it as \"You are the host: ...\").")
+                           : TR(L"L'altro PC e' impostato con lo stesso numero di cabinato.\n"
+                                L"Su un PC scegli \"Ospita la partita\" e sull'altro \"Unisciti a un host\".",
+                                L"The other PC is set to the same cabinet number.\n"
+                                L"On one PC choose \"Host the game\" and on the other \"Join a host\"."),
+                TR(L"Radikal Bikers - collegamento", L"Radikal Bikers - link"), MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
     return 0;
 }
 

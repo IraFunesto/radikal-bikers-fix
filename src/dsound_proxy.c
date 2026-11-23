@@ -18,6 +18,11 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <string.h>
+
+/* launcher / message language: 0 Italian, 1 English ([Launcher] Language=auto|it|en) */
+static int g_lang;
+#define TR(it, en) (g_lang ? (en) : (it))
+
 #include "music.c"
 
 typedef HRESULT (WINAPI *DirectSoundCreate_t)(const GUID*, LPVOID*, LPUNKNOWN);
