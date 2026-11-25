@@ -24,7 +24,7 @@
  *    one (measured in the sound CPU's own audio): joined at the end, or cut
  *    there when the game cuts a piece short on purpose, as the sound CPU did
  *    (otherwise the tail repeats the first syllables of the next piece);
- *  - [Audio] MusicVolume=0..200 (percent) in radikalb_fix.ini.
+ *  - [Audio] MusicVolume=0..100 (percent; 100 = full level) in radikalb_fix.ini.
  *  - whole soundtracks: musica\brano_*.wav + brani.txt (where each piece is in
  *    them); while the game asks for the pieces in the soundtrack's order the
  *    file is played straight on, without joins ([Audio] WholeTracks=0: off).
@@ -48,6 +48,18 @@ typedef struct {
 static MusPiece g_mus[MUS_SEGS];          /* 0..255 single pieces, 256.. soundtrack segments */
 static int g_musSegs = 256;               /* used entries */
 static volatile int g_musSongsReady;
+/* The game mixed its music about 14 dB under full scale, to leave room for the
+   effects (peaks ~7000 of 32767). Recordings are mastered at full scale. All
+   external music is brought to full level (the game's pieces and soundtracks
+   are raised by this factor, recordings are matched to them), so "Music volume"
+   100 % = as loud as the recording; about 20 % gives the arcade's own balance. */
+static float g_musBoost = 4.5f;
+static void MusRaise(short* p, DWORD frames, float g) {
+    for (DWORD i = 0; i < frames * 2; i++) {
+        float v = p[i] * g;
+        p[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+}
 #define MUS_FILES 16
 static int g_songFirst[MUS_FILES], g_songCount[MUS_FILES], g_songLoop[MUS_FILES], g_songs;
 /* where the game's commands are in the soundtracks: every (file, index) still
@@ -224,6 +236,7 @@ static void MusLoad(int id) {                       /* single piece snd_XX.wav *
     wsprintfA(path, "%s\\snd_%02X.wav", g_musDir, id);
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) wsprintfA(path, "%s\\snd_%02X.flac", g_musDir, id);
     m->pcm = MusDecode(path, 1, &m->frames);
+    if (m->pcm) MusRaise(m->pcm, m->frames, g_musBoost);       /* to full level, as the soundtracks */
 }
 
 /* Whole soundtracks: musica\brani.txt lists, for every piece of every soundtrack
@@ -574,6 +587,18 @@ static DWORD WINAPI MusLoadSongs(LPVOID unused) {
     }
     HeapFree(GetProcessHeap(), 0, t);
     g_musSegs = segs; g_songs = nf;
+    /* to full level: one factor for all of them (keeps their balance), from the loudest peak */
+    {
+        int peak = 1;
+        for (int fi = 0; fi < nf; fi++)
+            if (pcm[fi]) for (DWORD i = 0; i < frames[fi] * 2; i++) { int v = abs(pcm[fi][i]); if (v > peak) peak = v; }
+        float g = 32000.0f / peak;
+        if (g > 6) g = 6;
+        if (g < 1) g = 1;
+        g_musBoost = g;
+        for (int fi = 0; fi < nf; fi++) if (pcm[fi]) MusRaise(pcm[fi], frames[fi], g);
+        MusLog("music raised to full level: x%d.%02d", (int)g, (int)(g * 100) % 100);
+    }
     /* better recordings in musica\sostituzioni */
     wsprintfA(path, "%s\\sostituzioni\\risultato.txt", g_musDir);
     DeleteFileA(path);
@@ -1020,7 +1045,7 @@ static void MusInit(const char* ini) {
     if (!GetPrivateProfileIntA("Audio", "ExternalMusic", 1, ini)) return;
     int vol = GetPrivateProfileIntA("Audio", "MusicVolume", 100, ini);   /* percent */
     if (vol < 0) vol = 0;
-    if (vol > 200) vol = 200;
+    if (vol > 100) vol = 100;                    /* 100 % is already full level */
     g_musGain = vol * 256 / 100;
     GetModuleFileNameA(NULL, g_musDir, MAX_PATH);
     p = strrchr(g_musDir, '\\'); strcpy(p ? p + 1 : g_musDir, "musica");

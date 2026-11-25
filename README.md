@@ -90,7 +90,7 @@ Le registrazioni MP3 o M4A vanno prima convertite in WAV o FLAC (per esempio con
 | `[Audio]` | `Stream=1` | audio continuo (0 = comportamento originale) |
 | `[Audio]` | `ExternalMusic=1` | musica dalla cartella `musica` (0 = musica originale) |
 | `[Audio]` | `WholeTracks=1` | usa le colonne sonore intere `brano_*.wav` (0 = solo i frammenti) |
-| `[Audio]` | `MusicVolume=100` | volume della musica in percento, da 0 a 200 |
+| `[Audio]` | `MusicVolume=100` | volume della musica in percento, da 0 a 100 (100 = volume pieno come le registrazioni; circa 20 = l'equilibrio originale dell'arcade) |
 | `[Link]` | `Id` | 0 = spento, 1 o 2 = numero di questo cabinato |
 | `[Link]` | `Mode` | `udp` (altro PC) oppure `local` (altra copia sullo stesso PC) |
 | `[Link]` | `Port`, `Peer` | porta UDP e indirizzo dell'altro PC |
@@ -208,7 +208,7 @@ MP3 or M4A recordings must be converted to WAV or FLAC first (for example with A
 | `[Audio]` | `Stream=1` | continuous audio (0 = original behaviour) |
 | `[Audio]` | `ExternalMusic=1` | music from the `musica` folder (0 = original music) |
 | `[Audio]` | `WholeTracks=1` | use the whole soundtracks `brano_*.wav` (0 = pieces only) |
-| `[Audio]` | `MusicVolume=100` | music volume in percent, 0 to 200 |
+| `[Audio]` | `MusicVolume=100` | music volume in percent, 0 to 100 (100 = full level, like recordings; about 20 = the arcade's own balance) |
 | `[Link]` | `Id` | 0 = off, 1 or 2 = this cabinet's number |
 | `[Link]` | `Mode` | `udp` (other PC) or `local` (other copy on the same PC) |
 | `[Link]` | `Port`, `Peer` | UDP port and address of the other PC |
