@@ -67,7 +67,7 @@ Finché il gioco segue la sequenza del brano, il file viene suonato di seguito, 
    | `gara_capricciosa.wav` | gara di **Capricciosa** |
    | `menu.wav`, `selezione.wav`, `titoli.wav`, `finale.wav`, `breve.wav` | gli altri brani |
 
-3. Avvia il gioco. Il DLL confronta la registrazione con il brano estratto dal gioco: trova dove inizia, misura la sua velocità e dove cade ogni pezzo, la porta allo stesso volume degli altri suoni e la suona al posto dell'originale. Silenzi all'inizio o alla fine e piccole differenze di velocità non sono un problema.
+3. Avvia il gioco. Il DLL confronta la registrazione con il brano estratto dal gioco: trova dove inizia, misura la sua velocità e dove cade ogni pezzo, la porta allo stesso volume degli altri suoni e la suona al posto dell'originale. Silenzi all'inizio o alla fine e piccole differenze di velocità non sono un problema. Se la registrazione ha le sezioni in un altro ordine o ne manca qualcuna, ogni pezzo viene cercato in tutta la registrazione; quelli che mancano restano del gioco.
 4. L'esito è scritto in `musica\sostituzioni\risultato.txt`, per esempio:
    `gara_diavola: OK, 33 pezzi su 49 riconosciuti, inizio 18 ms, velocita' +0.27 %, volume x0.20`.
    Se la registrazione non è dello stesso brano, il file lo dice e resta la musica originale.
@@ -185,7 +185,7 @@ While the game follows the soundtrack's sequence, the file plays straight throug
    | `gara_capricciosa.wav` | **Capricciosa** race |
    | `menu.wav`, `selezione.wav`, `titoli.wav`, `finale.wav`, `breve.wav` | the other soundtracks |
 
-3. Start the game. The DLL compares the recording with the soundtrack extracted from the game: it finds where it starts, measures its speed and where every piece falls, brings it to the same loudness as the other sounds and plays it instead of the original. Silence at the start or end and small speed differences are not a problem.
+3. Start the game. The DLL compares the recording with the soundtrack extracted from the game: it finds where it starts, measures its speed and where every piece falls, brings it to the same loudness as the other sounds and plays it instead of the original. Silence at the start or end and small speed differences are not a problem. If the recording has the sections in another order or misses some, every piece is looked for anywhere in it; missing ones stay the game's own.
 4. The result is written to `musica\sostituzioni\risultato.txt`, for example:
    `gara_diavola: OK, 33 pieces of 49 recognised, start 18 ms, speed +0.27 %, volume x0.20`.
    If the recording is not the same soundtrack, the file says so and the original music stays.
