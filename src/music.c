@@ -811,6 +811,25 @@ static int MusStart(void) {
         g_musOn = 0; return 0;
     }
     g_musBuf = (void**)buf;
+    {   /* DirectSound mixes everything into the primary buffer's format, which the game
+           sets to its sound CPU's 20833 Hz: our 48 kHz music lost everything above
+           10 kHz (dull, "far away" sound). Raise it to 48 kHz stereo; the game's own
+           20833 Hz audio is just converted up. */
+        struct { DWORD size, flags, bytes, reserved; WAVEFORMATEX* fmt; } pd = { sizeof pd, 1 /* PRIMARYBUFFER */, 0, 0, NULL };
+        void* prim = NULL;
+        if (!((long (__stdcall*)(void*, void*, void**, void*))(*(void***)g_musDS)[3])(g_musDS, &pd, &prim, NULL) && prim) {
+            WAVEFORMATEX pf = { 0 }; DWORD got = 0;
+            ((long (__stdcall*)(void*, WAVEFORMATEX*, DWORD, DWORD*))(*(void***)prim)[5])(prim, &pf, sizeof pf, &got);
+            MusLog("output format was %d Hz", (int)pf.nSamplesPerSec, 0);
+            if (pf.nSamplesPerSec < MUS_RATE) {
+                WAVEFORMATEX nf = { WAVE_FORMAT_PCM, 2, MUS_RATE, MUS_RATE * 4, 4, 16, 0 };
+                long hr = ((long (__stdcall*)(void*, const WAVEFORMATEX*))(*(void***)prim)[14])(prim, &nf);
+                ((long (__stdcall*)(void*, WAVEFORMATEX*, DWORD, DWORD*))(*(void***)prim)[5])(prim, &pf, sizeof pf, &got);
+                MusLog("output format now %d Hz (SetFormat 0x%08X)", (int)pf.nSamplesPerSec, (int)hr);
+            }
+            ((unsigned long (__stdcall*)(void*))(*(void***)prim)[2])(prim);
+        }
+    }
     void *p1, *p2; DWORD l1, l2;                                 /* start silent */
     if (!((long (__stdcall*)(void*, DWORD, DWORD, void**, DWORD*, void**, DWORD*, DWORD))(*(void***)g_musBuf)[11])
             (g_musBuf, 0, MUS_BUF, &p1, &l1, &p2, &l2, 0)) {
