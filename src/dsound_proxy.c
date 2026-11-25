@@ -1086,12 +1086,18 @@ static int SxStartAuto(void) {
     char dir[MAX_PATH], old[MAX_PATH + 32], *p;
     GetModuleFileNameA(NULL, dir, MAX_PATH);
     p = strrchr(dir, '\\'); strcpy(p ? p + 1 : dir, "musica");
+    old[0] = 0;
     if (GetFileAttributesA(dir) != INVALID_FILE_ATTRIBUTES)
         for (int i = 1; i < 100; i++) {
             wsprintfA(old, "%s (vecchia %d)", dir, i);
-            if (GetFileAttributesA(old) == INVALID_FILE_ATTRIBUTES) { MoveFileA(dir, old); break; }
+            if (GetFileAttributesA(old) == INVALID_FILE_ATTRIBUTES) { if (!MoveFileA(dir, old)) old[0] = 0; break; }
         }
     CreateDirectoryA(dir, NULL);
+    if (old[0]) {                                   /* the user's better recordings come along */
+        char from[MAX_PATH + 48], to[MAX_PATH + 16];
+        wsprintfA(from, "%s\\sostituzioni", old); wsprintfA(to, "%s\\sostituzioni", dir);
+        MoveFileA(from, to);
+    }
     if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES || !g_audStream) return 0;
     lstrcpynA(g_sxDir, dir, sizeof g_sxDir);
     for (int i = 0; i < 256; i++) g_sxIds[i] = (unsigned char)i;
@@ -1143,7 +1149,7 @@ static void InstallAudio(void) {
     p = strrchr(ini, '\\'); strcpy(p ? p + 1 : ini, "radikalb_fix.ini");
     SxInit();
     MusInit(ini);                                    /* [Audio] ExternalMusic=0 turns it off */
-    if (g_audTxt || g_sxOn || g_musOn) InstallSoundCmdHook();
+    InstallSoundCmdHook();                           /* also repairs the game's broken sound commands (music.c) */
     /* [Audio] Stream=0 in radikalb_fix.ini restores the original behaviour */
     int stream = GetPrivateProfileIntA("Audio", "Stream", 1, ini);
     unsigned* imm = (unsigned*)AUDIO_SIZE_IMM;

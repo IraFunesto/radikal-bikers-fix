@@ -37,7 +37,6 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - La versione PC di Radikal Bikers (`radikalb.exe`). **I file del gioco non sono inclusi.**
 - Windows 10 o 11.
 - Consigliato: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) versione 2.87.6 o successiva. Le versioni più vecchie si bloccano con alcuni programmi di registrazione video (per esempio Action!).
-- Solo per sostituire un brano con una registrazione (facoltativo): [Python 3](https://www.python.org/) con `numpy` e `scipy` (`pip install numpy scipy`). Per tutto il resto non serve.
 
 ### Installazione
 
@@ -57,11 +56,23 @@ Riavvia il gioco per giocare con la musica esterna. Se la cartella `musica` c'er
 
 Finché il gioco segue la sequenza del brano, il file viene suonato di seguito, senza giunzioni. Ai cambi di scena (fine gara, menu, pausa) il DLL segue i comandi del gioco.
 
-**Sostituire un brano con una registrazione.** `tools/ytbuild.py` allinea una registrazione WAV a 48 kHz del brano della gara di Diavola ("I'm the Pizza Man") ai pezzi del gioco e scrive `brano_gara_diavola.wav` e le sue righe in `brani.txt`:
+#### Sostituire un brano con una registrazione migliore
 
-```
-python tools\ytbuild.py registrazione.wav "C:\percorso\del\gioco\musica"
-```
+1. Crea la cartella `musica\sostituzioni`.
+2. Mettici la registrazione in formato **WAV** (PCM 8 o 16 bit, mono o stereo, qualsiasi frequenza), con il nome del brano che sostituisce:
+
+   | File | Brano |
+   |---|---|
+   | `gara_diavola.wav` | gare di **Diavola e Capricciosa** ("I'm the Pizza Man": il gioco usa lo stesso brano per tutte e due) |
+   | `gara_margherita.wav` | gara di **Margherita** |
+   | `menu.wav`, `selezione.wav`, `titoli.wav`, `finale.wav`, `breve.wav` | gli altri brani |
+
+3. Avvia il gioco. Il DLL confronta la registrazione con il brano estratto dal gioco: trova dove inizia, misura la sua velocità e dove cade ogni pezzo, la porta allo stesso volume degli altri suoni e la suona al posto dell'originale. Silenzi all'inizio o alla fine e piccole differenze di velocità non sono un problema.
+4. L'esito è scritto in `musica\sostituzioni\risultato.txt`, per esempio:
+   `gara_diavola: OK, 33 pezzi su 49 riconosciuti, inizio 18 ms, velocita' +0.27 %, volume x0.20`.
+   Se la registrazione non è dello stesso brano, il file lo dice e resta la musica originale.
+
+Le registrazioni MP3 o M4A vanno prima convertite in WAV (per esempio con Audacity: File → Esporta → WAV). La cartella `sostituzioni` viene conservata anche se si rifà l'estrazione.
 
 ### Gioco online
 
@@ -144,7 +155,6 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - The PC version of Radikal Bikers (`radikalb.exe`). **Game files are not included.**
 - Windows 10 or 11.
 - Recommended: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) version 2.87.6 or later. Older versions crash with some video recording tools (for example Action!).
-- Only to replace a soundtrack with a recording (optional): [Python 3](https://www.python.org/) with `numpy` and `scipy` (`pip install numpy scipy`). Nothing else needs it.
 
 ### Installation
 
@@ -164,11 +174,23 @@ Start the game again to play with the external music. If a `musica` folder was a
 
 While the game follows the soundtrack's sequence, the file plays straight through, with no joins. On scene changes (end of race, menus, pause) the DLL follows the game's commands.
 
-**Replacing a soundtrack with a recording.** `tools/ytbuild.py` aligns a 48 kHz WAV recording of the Diavola race music ("I'm the Pizza Man") to the game's pieces and writes `brano_gara_diavola.wav` and its lines in `brani.txt`:
+#### Replacing a soundtrack with a better recording
 
-```
-python tools\ytbuild.py recording.wav "C:\path\to\the\game\musica"
-```
+1. Create the folder `musica\sostituzioni`.
+2. Put the recording there as a **WAV** file (PCM 8 or 16 bit, mono or stereo, any sample rate), named after the soundtrack it replaces:
+
+   | File | Soundtrack |
+   |---|---|
+   | `gara_diavola.wav` | **Diavola and Capricciosa** races ("I'm the Pizza Man": the game uses the same soundtrack for both) |
+   | `gara_margherita.wav` | **Margherita** race |
+   | `menu.wav`, `selezione.wav`, `titoli.wav`, `finale.wav`, `breve.wav` | the other soundtracks |
+
+3. Start the game. The DLL compares the recording with the soundtrack extracted from the game: it finds where it starts, measures its speed and where every piece falls, brings it to the same loudness as the other sounds and plays it instead of the original. Silence at the start or end and small speed differences are not a problem.
+4. The result is written to `musica\sostituzioni\risultato.txt`, for example:
+   `gara_diavola: OK, 33 pieces of 49 recognised, start 18 ms, speed +0.27 %, volume x0.20`.
+   If the recording is not the same soundtrack, the file says so and the original music stays.
+
+MP3 or M4A recordings must be converted to WAV first (for example with Audacity: File → Export → WAV). The `sostituzioni` folder is kept when the music is extracted again.
 
 ### Online play
 

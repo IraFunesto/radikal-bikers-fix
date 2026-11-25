@@ -127,12 +127,32 @@ static short* MusDecode(const char* path, int trim, DWORD* outFrames) {
     if (out) {
         if (rate == MUS_RATE) {
             for (DWORD j = 0; j < outF; j++) { out[j * 2] = SMP(first + j, 0); out[j * 2 + 1] = SMP(first + j, 1); }
-        } else for (DWORD j = 0; j < outF; j++) {      /* linear resampling */
-            unsigned long long pos = (unsigned long long)j * rate * 65536 / MUS_RATE;
-            DWORD i = first + (DWORD)(pos >> 16), fr = (DWORD)(pos & 0xFFFF);
-            DWORD i2 = i + 1 < last ? i + 1 : i;
-            for (int c = 0; c < 2; c++)
-                out[j * 2 + c] = (short)((SMP(i, c) * (int)(65536 - fr) + SMP(i2, c) * (int)fr) >> 16);
+        } else {                                       /* windowed sinc (cut-off scaled when going down) */
+            double fc = rate > MUS_RATE ? (double)MUS_RATE / rate : 1.0;
+            int hw = (int)(16 / fc);                   /* half width in input samples */
+            int tn = hw * 64 * 2 + 1;                  /* kernel table, 1/64 sample steps */
+            float* kt = (float*)HeapAlloc(GetProcessHeap(), 0, tn * sizeof(float));
+            if (kt) {
+                for (int i = 0; i < tn; i++) {
+                    double u = (i - hw * 64) / 64.0, x = 3.14159265358979 * fc * u;
+                    double sn = u == 0 ? 1 : sin(x) / x, w = u / hw;
+                    kt[i] = (float)(fc * sn * (0.42 + 0.5 * cos(3.14159265358979 * w) + 0.08 * cos(2 * 3.14159265358979 * w)));
+                }
+                for (DWORD j = 0; j < outF; j++) {
+                    double t = first + (double)j * rate / MUS_RATE;
+                    long i0 = (long)t - hw + 1, i1 = (long)t + hw;
+                    float acc[2] = { 0, 0 };
+                    for (long i = i0; i <= i1; i++) {
+                        if (i < (long)first || i >= (long)last) continue;
+                        int ti = (int)((t - i) * 64 + 0.5) + hw * 64;
+                        if (ti < 0 || ti >= tn) continue;
+                        acc[0] += kt[ti] * SMP(i, 0); acc[1] += kt[ti] * SMP(i, 1);
+                    }
+                    for (int c = 0; c < 2; c++)
+                        out[j * 2 + c] = (short)(acc[c] > 32767 ? 32767 : acc[c] < -32768 ? -32768 : acc[c]);
+                }
+                HeapFree(GetProcessHeap(), 0, kt);
+            } else memset(out, 0, outF * 4);
         }
         *outFrames = outF;
     }
@@ -153,6 +173,194 @@ static void MusLoad(int id) {                       /* single piece snd_XX.wav *
 /* Whole soundtracks: musica\brani.txt lists, for every piece of every soundtrack
    file, "file id start frames" (48 kHz frames). Pieces that follow each other in
    the file are played straight on from the file: no join at all. */
+/* ---- replacing a soundtrack with a better recording -----------------------
+   musica\sostituzioni\<name>.wav (name as in brano_<name>.wav, e.g. gara_diavola)
+   is aligned at start-up to the soundtrack built from the game's own pieces:
+   where it starts, its speed, and where every piece falls in it; then it is
+   brought to the same loudness and played instead. The result is written to
+   musica\sostituzioni\risultato.txt. */
+
+/* mono, 8 kHz, 150 Hz - 4 kHz: enough to recognise the music, cheap to compare */
+static float* MusBand8k(const short* x, DWORD n, DWORD* outN) {
+    DWORD m = n / 6;
+    float* y = (float*)HeapAlloc(GetProcessHeap(), 0, (m ? m : 1) * sizeof(float));
+    if (!y) { *outN = 0; return NULL; }
+    float prevIn = 0, prevOut = 0;
+    const float a = 0.8946f;                                  /* one-pole high-pass at 150 Hz */
+    for (DWORD i = 0; i < m; i++) {
+        int sum = 0;
+        for (int k = 0; k < 6; k++) sum += x[(i * 6 + k) * 2] + x[(i * 6 + k) * 2 + 1];
+        float v = sum / 12.0f;
+        prevOut = a * (prevOut + v - prevIn); prevIn = v;
+        y[i] = prevOut;
+    }
+    *outN = m;
+    return y;
+}
+/* note onsets, 100 per second */
+static float* MusOnsets(const float* b, DWORD n, DWORD* outN) {
+    DWORD m = n / 80;
+    float* e = (float*)HeapAlloc(GetProcessHeap(), 0, (m ? m : 1) * sizeof(float));
+    if (!e) { *outN = 0; return NULL; }
+    float last = 0;
+    for (DWORD i = 0; i < m; i++) {
+        float s = 0;
+        for (int k = 0; k < 80; k++) s += fabsf(b[i * 80 + k]);
+        float l = logf(s / 80 + 1);
+        e[i] = i && l > last ? l - last : 0; last = l;
+    }
+    *outN = m;
+    return e;
+}
+/* best normalised match of q[0..qn) inside x[lo..hi] (start positions) */
+static long MusMatch(const float* q, long qn, const float* x, long xn, long lo, long hi, float* score) {
+    double qq = 0; for (long i = 0; i < qn; i++) qq += (double)q[i] * q[i];
+    long best = lo; double bs = -2;
+    if (lo < 0) lo = 0;
+    if (hi > xn - qn) hi = xn - qn;
+    for (long p = lo; p <= hi; p++) {
+        double c = 0, xx = 0;
+        for (long i = 0; i < qn; i++) { c += (double)q[i] * x[p + i]; xx += (double)x[p + i] * x[p + i]; }
+        double r = c / sqrt(qq * xx + 1e-9);
+        if (r > bs) { bs = r; best = p; }
+    }
+    *score = (float)bs;
+    return best;
+}
+
+static void MusReport(const char* line) {
+    char path[MAX_PATH]; DWORD n;
+    wsprintfA(path, "%s\\sostituzioni\\risultato.txt", g_musDir);
+    HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    WriteFile(f, line, lstrlenA(line), &n, NULL); WriteFile(f, "\r\n", 2, &n, NULL);
+    CloseHandle(f);
+
+}
+
+/* returns the new pcm (the segments of file fi now point into it), or NULL */
+static short* MusReplace(int fi, const short* ref, DWORD refN, const char* path, const char* name) {
+    char line[400];
+    DWORD repN; short* rp = MusDecode(path, 0, &repN);
+    if (!rp) {
+        wsprintfA(line, "%s: file non letto, serve un WAV PCM 8 o 16 bit / file not read, a PCM WAV 8 or 16 bit is needed", name);
+        MusReport(line); return NULL;
+    }
+    DWORD rbN, pbN, reN, peN;
+    float *rb = MusBand8k(ref, refN, &rbN), *pb = MusBand8k(rp, repN, &pbN);
+    float *re = rb ? MusOnsets(rb, rbN, &reN) : NULL, *pe = pb ? MusOnsets(pb, pbN, &peN) : NULL;
+    short* out = NULL;
+    int cnt = g_songCount[fi], good = 0;
+    long* pos = (long*)HeapAlloc(GetProcessHeap(), 0, (cnt + 1) * sizeof(long));
+    long* st = (long*)HeapAlloc(GetProcessHeap(), 0, (cnt + 1) * sizeof(long));
+    float* sc = (float*)HeapAlloc(GetProcessHeap(), 0, (cnt + 1) * sizeof(float));
+    if (!re || !pe || !pos || !st || !sc || reN < 300 || peN < 300) {
+        wsprintfA(line, "%s: registrazione troppo corta o memoria insufficiente / recording too short or out of memory", name);
+        MusReport(line); goto done;
+    }
+    {
+        /* 1. where the music starts in the recording. The soundtracks repeat whole
+              sections, so a short stretch can match in the wrong place: the whole
+              song is compared (onsets smoothed to 200 ms, 50 per second, so a small
+              speed difference does not matter), then 20 s are matched precisely near it */
+        long t0 = reN > 2500 ? 500 : 0, L = (long)reN - t0 < 2000 ? (long)reN - t0 : 2000;
+        long lag = 0;
+        {
+            long rn = reN / 2, pn = peN / 2;
+            float* rs = (float*)HeapAlloc(GetProcessHeap(), 0, (rn + pn + 2) * sizeof(float));
+            if (rs) {
+                float* ps = rs + rn + 1;
+                for (long i = 0; i < rn; i++) { float a = 0; for (long k = -10; k < 10; k++) { long j = 2 * i + k; if (j >= 0 && j < (long)reN) a += re[j]; } rs[i] = a; }
+                for (long i = 0; i < pn; i++) { float a = 0; for (long k = -10; k < 10; k++) { long j = 2 * i + k; if (j >= 0 && j < (long)peN) a += pe[j]; } ps[i] = a; }
+                double best = -2;
+                for (long d = -rn / 4; d < pn - rn / 4; d++) {      /* recording time = ours + d */
+                    long a = d < 0 ? -d : 0, b = rn; if (b + d > pn) b = pn - d;
+                    if (b - a < rn / 2) continue;                     /* at least half the song in common */
+                    double c = 0, xx = 0, yy = 0;
+                    for (long i = a; i < b; i++) { c += rs[i] * ps[i + d]; xx += rs[i] * rs[i]; yy += ps[i + d] * ps[i + d]; }
+                    double r = c / sqrt(xx * yy + 1e-9);
+                    if (r > best) { best = r; lag = d * 2; }
+                }
+                HeapFree(GetProcessHeap(), 0, rs);
+            }
+        }
+        float r0; long m0 = MusMatch(re + t0, L, pe, peN, t0 + lag - 50, t0 + lag + 50, &r0);
+        /* 2. its speed: the same at 60 % of the song */
+        double ratio = 1.0;
+        long t1 = (long)(reN * 0.6);
+        if (t1 > t0 + 1500 && t1 + 1000 < (long)reN) {
+            long g = m0 + (t1 - t0), w = (t1 - t0) * 4 / 100 + 20;
+            float r1; long m1 = MusMatch(re + t1, 1000, pe, peN, g - w, g + w, &r1);
+            if (r1 > 0.3f) ratio = (double)(m1 - m0) / (t1 - t0);
+        }
+        /* 3. every piece, to the 8 kHz sample */
+        for (int k = 0; k < cnt; k++) {
+            const MusPiece* m = &g_mus[g_songFirst[fi] + k];
+            st[k] = (long)((m->pcm - ref) / 2) / 6;                 /* 8 kHz position in ours */
+            long qn = m->frames / 6 < 4000 ? (long)(m->frames / 6) : 4000;
+            long g = m0 * 80 + (long)((st[k] - t0 * 80) * ratio);
+            if (qn < 800) { pos[k] = g; sc[k] = 0; continue; }
+            pos[k] = MusMatch(rb + st[k], qn, pb, pbN, g - 800, g + 800, &sc[k]);
+            if (sc[k] >= 0.35f) good++;
+            MusLog("align: piece at %d ms -> %d ms in the recording", (int)(st[k] / 8), (int)(pos[k] / 8));
+        }
+        if (good < 2 || good * 2 < cnt) {
+            wsprintfA(line, "%s: NON allineato, trovati solo %d pezzi su %d: e' davvero lo stesso brano? / NOT aligned, "
+                      "only %d of %d pieces found: is it really the same soundtrack?", name, good, cnt, good, cnt);
+            MusReport(line); goto done;
+        }
+        /* pieces not recognised: from their neighbours */
+        for (int k = 0; k < cnt; k++) {
+            if (sc[k] >= 0.35f) continue;
+            int a = k - 1, b = k + 1;
+            while (a >= 0 && sc[a] < 0.35f) a--;
+            while (b < cnt && sc[b] < 0.35f) b++;
+            if (a >= 0 && b < cnt) pos[k] = pos[a] + (long)((double)(pos[b] - pos[a]) * (st[k] - st[a]) / (st[b] - st[a]));
+            else if (a >= 0) pos[k] = pos[a] + (long)((st[k] - st[a]) * ratio);
+            else pos[k] = pos[b] - (long)((st[b] - st[k]) * ratio);
+        }
+        /* 4. cut, loudness, segments */
+        long a48 = pos[0] * 6; if (a48 < 0) a48 = 0;
+        long lastLen = (long)g_mus[g_songFirst[fi] + cnt - 1].frames;
+        long b48 = pos[cnt - 1] * 6 + (long)(lastLen * ratio);
+        if (b48 > (long)repN) b48 = repN;
+        if (b48 <= a48) { wsprintfA(line, "%s: NON allineato / NOT aligned", name); MusReport(line); goto done; }
+        double er = 0, ep = 0; int peak = 1;
+        for (DWORD i = 0; i < refN * 2; i += 7) er += (double)ref[i] * ref[i];
+        for (long i = a48 * 2; i < b48 * 2; i += 7) { ep += (double)rp[i] * rp[i]; if (abs(rp[i]) > peak) peak = abs(rp[i]); }
+        double gain = sqrt((er / (refN * 2 / 7 + 1)) / (ep / ((b48 - a48) * 2 / 7 + 1) + 1));
+        if (gain * peak > 32767) gain = 32767.0 / peak;
+        out = (short*)HeapAlloc(GetProcessHeap(), 0, (b48 - a48) * 4);
+        if (!out) goto done;
+        for (long i = 0; i < (b48 - a48) * 2; i++) {
+            double v = rp[a48 * 2 + i] * gain;
+            out[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+        for (int k = 0; k < cnt; k++) {
+            MusPiece* m = &g_mus[g_songFirst[fi] + k];
+            long s48 = pos[k] * 6 - a48, e48 = k + 1 < cnt ? pos[k + 1] * 6 - a48 : b48 - a48;
+            if (s48 < 0) s48 = 0;
+            if (e48 <= s48) e48 = s48 + 1;
+            m->pcm = out + s48 * 2; m->frames = (DWORD)(e48 - s48);
+        }
+        int sp = (int)((ratio - 1) * 10000 + (ratio >= 1 ? 0.5 : -0.5));
+        wsprintfA(line, "%s: OK, %d pezzi su %d riconosciuti / pieces recognised, inizio / start %d ms, velocita' / speed %s%d.%02d %%, "
+                  "volume x%d.%02d", name, good, cnt, (int)(a48 / 48), sp < 0 ? "-" : "+", abs(sp) / 100, abs(sp) % 100,
+                  (int)gain, (int)(gain * 100) % 100);
+        MusReport(line);
+    }
+done:
+    if (rp) HeapFree(GetProcessHeap(), 0, rp);
+    if (rb) HeapFree(GetProcessHeap(), 0, rb);
+    if (pb) HeapFree(GetProcessHeap(), 0, pb);
+    if (re) HeapFree(GetProcessHeap(), 0, re);
+    if (pe) HeapFree(GetProcessHeap(), 0, pe);
+    if (pos) HeapFree(GetProcessHeap(), 0, pos);
+    if (st) HeapFree(GetProcessHeap(), 0, st);
+    if (sc) HeapFree(GetProcessHeap(), 0, sc);
+    return out;
+}
+
 static DWORD WINAPI MusLoadSongs(LPVOID unused) {
     (void)unused;
     char path[MAX_PATH], files[16][64]; short* pcm[16]; DWORD frames[16]; int nf = 0;
@@ -195,6 +403,22 @@ static DWORD WINAPI MusLoadSongs(LPVOID unused) {
     }
     HeapFree(GetProcessHeap(), 0, t);
     g_musSegs = segs; g_songs = nf;
+    /* better recordings in musica\sostituzioni */
+    wsprintfA(path, "%s\\sostituzioni\\risultato.txt", g_musDir);
+    DeleteFileA(path);
+    for (int fi = 0; fi < nf; fi++) {
+        char nm[64];
+        if (!pcm[fi] || _strnicmp(files[fi], "brano_", 6)) continue;
+        lstrcpynA(nm, files[fi] + 6, sizeof nm);
+        char* dot = strrchr(nm, '.'); if (dot) *dot = 0;
+        wsprintfA(path, "%s\\sostituzioni\\%s.wav", g_musDir, nm);
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+            wsprintfA(path, "%s\\sostituzioni\\brano_%s.wav", g_musDir, nm);
+            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
+        }
+        short* np = MusReplace(fi, pcm[fi], frames[fi], path, nm);
+        if (np) { HeapFree(GetProcessHeap(), 0, pcm[fi]); pcm[fi] = np; }
+    }
     g_musSongsReady = 1;
     return 0;
 }
@@ -481,23 +705,44 @@ static void MusStop(void) {
     LeaveCriticalSection(&g_musLock);
 }
 
-/* Feed every byte the 68020 sends to the sound CPU; fwd() passes it on.
-   The game writes sound commands from two places, and now and then one command
-   lands in the middle of another (e.g. "26 5D 08 FC 86 69 | 41 10 6A | 20 38 ..."),
-   so counting message lengths can lose track. A music piece on channel 0 is
-   therefore recognised by its shape anywhere in the stream:
-       20 id FF p1 80 | vol p4
-   its volume byte goes to the sound CPU as 0 (it keeps the timing: the game waits
-   for channel 0 to finish before the next piece) and our player plays it.
-   Lengths are still counted, only to see "stop channel 0" (C0) and FF FF FF FF. */
-static unsigned char g_musWin[5];          /* last 5 bytes, oldest first */
-static int g_musPend = -1;                 /* play seen, waiting for its last byte */
-static int g_musMsgLen, g_musFFRun;        /* bytes left of the current message (length count) */
-static int MusMsgLen(unsigned b) {
+/* Every byte the 68020 sends to the sound CPU goes through here; fwd() passes it on.
+
+   The game's sound code sometimes corrupts its own command stream: a command is
+   cut by another one and loses bytes, e.g.
+       26 5D 08 FC 86 69 [41 10 6A] 20 38 FF E8 80 7C 7F     (26... lost its last byte)
+       26 70 08 FC 86 [41 10] 8D ...
+   The emulated sound CPU then reads the following bytes out of step and plays
+   garbage, sometimes a music piece on the music channel (heard as music on top of
+   the music, and the game then waits seconds for that channel).
+   The commands follow a strict grammar, so each one is collected whole, checked
+   and only then passed on; a broken one is dropped and reading starts again at
+   the next byte that can start a command:
+       2c id a b 8x vol 7F     play sound id on channel c (x is c, but not always)
+       4c hh ll                hh = 09..11
+       6c 08|FF xx             xx >= F0
+       8c vol 7F
+       Cc                      stop channel c;   FF and anything else: one byte
+   A music piece on channel 0 (2c with c = 0, a = FF) goes to the sound CPU at
+   volume 0 (it keeps the timing: the game waits for channel 0 to finish before
+   the next piece) and to our player. */
+static unsigned char g_cmd[8];
+static int g_cmdN, g_musFFRun;
+static DWORD g_cmdDropped;
+static int CmdLen(unsigned b) {
     switch (b & 0xF0) {
-    case 0x20: return 7;                                 /* play: ch, id, 5 params */
-    case 0x40: case 0x60: case 0x80: return 3;           /* 2-byte parameter updates */
-    default: return 1;                                   /* stop (Cx), FF and the rest */
+    case 0x20: return 7;
+    case 0x40: case 0x60: case 0x80: return 3;
+    default: return 1;
+    }
+}
+static int CmdStart(unsigned b) { unsigned h = b & 0xF0; return h == 0x20 || h == 0x40 || h == 0x60 || h == 0x80 || h == 0xC0 || b == 0xFF; }
+static int CmdOk(const unsigned char* m) {
+    switch (m[0] & 0xF0) {
+    case 0x20: return (m[4] & 0xF0) == 0x80 && m[6] == 0x7F;     /* the game itself sometimes gives another channel here */
+    case 0x40: return m[1] >= 0x08 && m[1] <= 0x12;
+    case 0x60: return (m[1] == 0x08 || m[1] == 0xFF) && m[2] >= 0xF0;
+    case 0x80: return m[2] == 0x7F;
+    default: return 1;
     }
 }
 static int MusHave(int id) {
@@ -506,30 +751,72 @@ static int MusHave(int id) {
     for (int i = 256; g_musSongsReady && i < g_musSegs; i++) if (g_mus[i].id == id) return 1;
     return 0;
 }
-static void MusPush(unsigned b) { memmove(g_musWin, g_musWin + 1, 4); g_musWin[4] = (unsigned char)b; }
+static void CmdDone(void (*fwd)(unsigned)) {          /* a whole, valid command */
+    unsigned char* m = g_cmd;
+    int n = CmdLen(m[0]);
+    if (n == 1) {
+        if (m[0] == 0xFF) { if (++g_musFFRun == 4) MusStop(); } else g_musFFRun = 0;
+        if (m[0] == 0xC0) MusStop();
+        fwd(m[0]);
+        return;
+    }
+    g_musFFRun = 0;
+    if (m[0] == 0x20 && m[2] == 0xFF && g_musOn && MusHave(m[1]) && MusStart()) {
+        for (int i = 0; i < 7; i++) fwd(i == 5 ? 0 : m[i]);   /* volume 0 on the sound CPU */
+        MusPlay(m[1]);
+        return;
+    }
+    for (int i = 0; i < n; i++) fwd(m[i]);
+}
 static void MusFeed(unsigned b, void (*fwd)(unsigned)) {
-    b &= 0xFF;
-    if (!g_musOn) { fwd(b); return; }
-    if (g_musPend >= 0) {                                /* last byte of a music play */
-        int id = g_musPend;
-        g_musPend = -1; fwd(b); MusPush(b);
-        g_musMsgLen = 0;                                 /* lengths are in step again after it */
-        MusPlay(id);
-        return;
+    unsigned char pend[16]; int np = 0;
+    pend[np++] = (unsigned char)(b & 0xFF);
+    for (int k = 0; k < np; k++) {
+        unsigned c = pend[k];
+        if (g_cmdN == 0 && !CmdStart(c) && g_cmdDropped) {
+            g_cmdDropped++;                                  /* still out of step: skip until a command starts */
+            continue;
+        }
+        g_cmd[g_cmdN++] = (unsigned char)c;
+        if (g_cmdN < CmdLen(g_cmd[0])) continue;
+        if (CmdOk(g_cmd)) {
+            if (g_cmdDropped) { MusLog("sound stream: %d broken bytes dropped", (int)g_cmdDropped, 0); g_cmdDropped = 0; }
+            CmdDone(fwd);
+            g_cmdN = 0;
+            continue;
+        }
+        int n = g_cmdN, j = 1;
+        /* only its last bytes are missing, cut off by another command (e.g. the engine:
+           "24 25 08 FC 84 68 | 41 10 4D"): complete it with the usual values, as the
+           sound CPU would still have played it, and read the other command after it */
+        int h = g_cmd[0] & 0xF0, cut = 0;
+        if (h == 0x20 && (g_cmd[4] & 0xF0) == 0x80) {
+            cut = CmdStart(g_cmd[6]) ? 6 : CmdStart(g_cmd[5]) ? 5 : 0;   /* usually only the 7F is lost */
+        } else if (h == 0x80 && CmdStart(g_cmd[2])) cut = 2;
+        if (cut) {
+            unsigned char rest[8]; int nr = n - cut;
+            memcpy(rest, g_cmd + cut, nr);
+            if (cut == 5) g_cmd[5] = 0x70;                  /* volume lost too: a middle value */
+            g_cmd[n - 1] = 0x7F;
+            MusLog("sound stream: command %02X %02X completed", g_cmd[0], g_cmd[1]);
+            CmdDone(fwd);
+            g_cmdN = 0; g_cmdDropped = 0;
+            memmove(pend + nr, pend + k + 1, np - k - 1);
+            memcpy(pend, rest, nr);
+            np = nr + np - k - 1; k = -1;
+            continue;
+        }
+        /* broken: drop its first byte, read the rest again from the next command start */
+        while (j < n && !CmdStart(g_cmd[j])) j++;
+        g_cmdDropped += j;
+        unsigned char rest[8]; int nr = n - j;
+        memcpy(rest, g_cmd + j, nr);
+        g_cmdN = 0;
+        /* the remaining bytes go in front of whatever is still pending */
+        memmove(pend + nr, pend + k + 1, np - k - 1);
+        memcpy(pend, rest, nr);
+        np = nr + np - k - 1; k = -1;
     }
-    if (g_musWin[0] == 0x20 && g_musWin[2] == 0xFF && g_musWin[4] == 0x80 && MusHave(g_musWin[1]) && MusStart()) {
-        g_musPend = g_musWin[1];
-        fwd(0); MusPush(b);                              /* volume 0 on the sound CPU */
-        return;
-    }
-    if (g_musMsgLen > 0) g_musMsgLen--;
-    else {
-        int need = MusMsgLen(b);
-        if (b == 0xFF) { if (++g_musFFRun == 4) MusStop(); } else g_musFFRun = 0;
-        if (b == 0xC0) MusStop();
-        g_musMsgLen = need - 1;
-    }
-    fwd(b); MusPush(b);
 }
 
 static void MusInit(const char* ini) {
