@@ -74,6 +74,7 @@ static struct {
 
 static char g_ini[MAX_PATH];
 static int g_profile;                       /* 2 = second copy on this PC: own settings */
+static int g_extractNow;                    /* launcher: "extract the music" chosen */
 
 static const float kAspect[] = { 0.0f, 4.0f / 3.0f, 16.0f / 10.0f, 16.0f / 9.0f, 64.0f / 27.0f, 32.0f / 9.0f };
 static const wchar_t* kAspectNameIt[] = { L"Automatico (come lo schermo)", L"4:3 (originale)", L"16:10", L"16:9",
@@ -468,7 +469,7 @@ static void PadName(int c, wchar_t* out, int n) {
 
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
-       ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG,
+       ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG, ID_EXTRACT,
        ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
@@ -880,6 +881,21 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if ((id == ID_RES || id == ID_ASPECT || id == ID_MON) && HIWORD(w) == CBN_SELCHANGE) { LVideoInfo(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_DROPDOWN) { LReadPadDevice(); LFillPadDevices(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_SELCHANGE) { LReadPadDevice(); return 0; }
+        if (id == ID_EXTRACT) {
+            if (L.capture) return 0;
+            if (MessageBoxW(h, TR(L"Il gioco parte in una finestra, senza suoni, ed estrae la musica nella cartella \"musica\" "
+                                  L"(ci vuole circa un minuto). Poi crea le colonne sonore intere e si chiude.\n\n"
+                                  L"Se la cartella \"musica\" c'e' gia', viene conservata con il nome \"musica (vecchia N)\".\n\n"
+                                  L"Continuare?",
+                                  L"The game starts in a window, without sound, and extracts the music into the \"musica\" folder "
+                                  L"(it takes about a minute). Then it builds the whole soundtracks and closes.\n\n"
+                                  L"If the \"musica\" folder already exists, it is kept as \"musica (vecchia N)\".\n\n"
+                                  L"Continue?"),
+                            TR(L"Estrai musica", L"Extract music"), MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+            LReadControls();
+            g_extractNow = 1;
+            L.result = 1; DestroyWindow(h); return 0;
+        }
         if (id == ID_LANG && HIWORD(w) == CBN_SELCHANGE) {
             if (L.capture) LEndCapture();
             LReadControls();
@@ -984,7 +1000,15 @@ static int RunLauncher(void) {
         wchar_t v[16]; wsprintfW(v, i ? L"%d%%" : TR(L"Spenta", L"Off"), i * 10);
         SendMessageW(L.musVol, CB_ADDSTRING, 0, (LPARAM)v);
     }
-    LMake(L"STATIC", TR(L"(la musica viene dalla cartella \"musica\")", L"(music comes from the \"musica\" folder)"), 0, S(250), S(154), S(290), S(20), 0);
+    {
+        char md[MAX_PATH], *q; GetModuleFileNameA(NULL, md, MAX_PATH);
+        q = strrchr(md, '\\'); strcpy(q ? q + 1 : md, "musica\\brani.txt");
+        int have = GetFileAttributesA(md) != INVALID_FILE_ATTRIBUTES;
+        LMake(L"BUTTON", have ? TR(L"Estrai di nuovo la musica...", L"Extract the music again...")
+                              : TR(L"Estrai la musica dal gioco...", L"Extract the music from the game..."),
+              BS_PUSHBUTTON | WS_TABSTOP, S(250), S(149), S(210), S(26), ID_EXTRACT);
+        if (!have) LMake(L"STATIC", TR(L"(non ancora fatto)", L"(not done yet)"), 0, S(466), S(154), S(80), S(20), 0);
+    }
 
     t = LMake(L"BUTTON", TR(L"Collegamento tra due cabinati (gioco in rete)", L"Link between two cabinets (two-player)"), BS_GROUPBOX, S(12), S(100 + V), S(536), S(LK - 8), 0);
     SendMessageW(t, WM_SETFONT, (WPARAM)L.bold, TRUE);
@@ -1079,7 +1103,9 @@ static HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD 
             if (x < m.left) x = m.left;
         }
     }
-    return g_realCWEA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+    HWND r = g_realCWEA(ex, cls, name, style, x, y, w, h, parent, menu, inst, param);
+    if (!parent && !g_gameWnd) g_gameWnd = r;
+    return r;
 }
 
 static void ApplySettings(void) {
@@ -1109,12 +1135,28 @@ static INT_PTR WINAPI HookDialogBoxParamA(HINSTANCE inst, LPCSTR tmpl, HWND pare
     if (GetEnvironmentVariableA("RB_AUTOSTART", env, sizeof(env)) && env[0] == '1') {
         LBuildResolutions();
         play = 1;
+        if (GetEnvironmentVariableA("RB_EXTRACTMUSIC", env, sizeof(env))) g_extractNow = 1;   /* test: as the launcher button */
     } else {
         do play = RunLauncher(); while (play == 3);        /* 3: language changed, build it again */
         play = play == 1;
     }
     if (!play) return 2;                    /* IDCANCEL: the game quits */
     CfgSave();
+    if (g_extractNow) {                     /* this run only: small window, no link, extraction */
+        int ow = g_cfg.width, oh = g_cfg.height, owin = g_cfg.windowed, od = g_cfg.disp, oa = g_cfg.aspect;
+        g_cfg.width = 640; g_cfg.height = 480; g_cfg.windowed = 1; g_cfg.disp = 1; g_cfg.aspect = 0;
+        ApplySettings();
+        g_cfg.width = ow; g_cfg.height = oh; g_cfg.windowed = owin; g_cfg.disp = od; g_cfg.aspect = oa;
+        if (!SxStartAuto()) {
+            MessageBoxW(NULL, TR(L"Impossibile estrarre la musica: controlla di poter scrivere nella cartella del gioco "
+                                 L"e che in radikalb_fix.ini ci sia [Audio] Stream=1.",
+                                 L"Cannot extract the music: check that the game folder is writable "
+                                 L"and that radikalb_fix.ini has [Audio] Stream=1."),
+                        L"Radikal Bikers", MB_OK | MB_ICONWARNING);
+            return 2;
+        }
+        return 1;
+    }
     ApplySettings();
     InstallLink(g_ini);                     /* cabinet link as chosen in the launcher */
     return 1;                               /* IDOK */

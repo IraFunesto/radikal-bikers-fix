@@ -18,10 +18,12 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <string.h>
+#include <math.h>
 
 /* launcher / message language: 0 Italian, 1 English ([Launcher] Language=auto|it|en) */
 static int g_lang;
 #define TR(it, en) (g_lang ? (en) : (it))
+static HWND g_gameWnd;                    /* the game's main window */
 
 #include "music.c"
 
@@ -632,6 +634,8 @@ static void DropBrokenPolys(void) {
 
 static void SxTick(void);
 static void SxCapture(const unsigned char* src, DWORD bytes);
+static int g_sxFast;                     /* extraction: run the sound CPU as fast as possible */
+static int g_sxAuto;
 
 static void __cdecl RenderWrapper(void) {
     SxTick();
@@ -709,6 +713,7 @@ static DWORD AudQueued(void) {
 
 static int __cdecl AudioPoll(void) {
     if (!AUD_OK || !AUD_DSB) return 0;
+    if (g_sxFast & 1) { AudQueued(); return (int)AUD_REQ; }    /* extraction: produce without waiting for playback */
     return AudQueued() < AUD_TARGET ? (int)AUD_REQ : 0;
 }
 
@@ -729,6 +734,7 @@ static void AudStreamWrite(const unsigned char* src) {
     DWORD q = AudQueued();
     DWORD bytes = AUD_NEEDED * 2u & ~3u;
     SxCapture(src, bytes);
+    if (g_sxAuto) return;                          /* extracting: nothing to hear */
     if (q + bytes > AUD_MAX) bytes = q < AUD_MAX ? (AUD_MAX - q) & ~3u : 0;   /* too far ahead: drop the rest */
     DWORD lockLen = bytes + 4096u;                                            /* + silence after it */
     void *p1, *p2; DWORD l1, l2;
@@ -778,16 +784,22 @@ static int PatchCall(DWORD at, DWORD oldTarget, void* newTarget) {
    and switches to the sound CPU fiber. The push of 0x402A10 is at 0x411A89. */
 #define SOUNDCMD_PUSH 0x00411A89u
 #define SOUNDCMD_FUNC 0x00402A10u
-/* ---- sound extraction (test mode): RB_SNDEXTRACT=<dir>, RB_SNDIDS=<hex ids>.
+/* ---- sound extraction.
    The game's own sound commands are blocked; each id is played alone on
    channel 0 ("C0 20 id FF E8 80 7C 7F") and what the sound CPU produces is
-   saved as <dir>\snd_XX.wav until 1.5 s of silence (max 240 s). */
+   saved as <dir>\snd_XX.wav until 1.5 s of silence.
+   - from the launcher ("Estrai musica"): all 256 ids into <game>\musica, fast
+     (the sound CPU produces audio without waiting for playback and the emulator
+     runs without frame limit; the result is the same audio), muted; then the
+     whole soundtracks are built (SxBuildSongs) and the game closes;
+   - test mode: RB_SNDEXTRACT=<dir>, RB_SNDIDS=<hex ids>, RB_SNDMAXSEC, RB_SNDFAST. */
 static int g_sxOn, g_sxIdx, g_sxN, g_sxPhase;
 static DWORD g_sxMaxSec = 240;
 static unsigned char g_sxPar[5] = { 0xFF, 0xE8, 0x80, 0x7C, 0x7F };
 static DWORD g_sxFrames, g_sxLen, g_sxCap, g_sxLoud;
 static unsigned char g_sxIds[256], *g_sxBuf;
 static char g_sxDir[MAX_PATH];
+static int g_sxKept;                      /* pieces kept in 'musica' (g_sxAuto: started from the launcher) */
 
 static void SxSend(unsigned b) { ((void (__cdecl*)(unsigned))SOUNDCMD_FUNC)(b); }
 
@@ -811,8 +823,13 @@ static void SxSaveWav(unsigned id) {
     DWORD len = g_sxLoud + 4 * 2083;                 /* keep a 0.1 s tail */
     if (len > g_sxLen) len = g_sxLen;
     len &= ~3u;
+    /* a looping sound never goes silent: still loud near the length limit */
+    int looped = g_sxLoud + 6u * 20833u >= g_sxMaxSec * 20833u * 4u;
+    DWORD ms = (DWORD)(len / 4 * 1000ull / 20833);
+    int keep = !g_sxAuto || (ms >= 250 && !looped); /* the 'musica' folder: pieces that end by themselves */
+    if (keep && g_sxAuto) g_sxKept++;
     wsprintfA(path, "%s\\snd_%02X.wav", g_sxDir, id);
-    HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    HANDLE f = keep ? CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL) : INVALID_HANDLE_VALUE;
     if (f != INVALID_HANDLE_VALUE) {
         struct { char riff[4]; DWORD size; char wave[8]; DWORD fmtLen; WORD fmt, ch; DWORD rate, bps; WORD align, bits;
                  char data[4]; DWORD dlen; } h = { {'R','I','F','F'}, 36 + len, {'W','A','V','E','f','m','t',' '}, 16, 1, 2,
@@ -821,18 +838,20 @@ static void SxSaveWav(unsigned id) {
         WriteFile(f, g_sxBuf, len, &n, NULL);
         CloseHandle(f);
     }
-    wsprintfA(path, "%s\\index.txt", g_sxDir);
+    wsprintfA(path, g_sxAuto ? "%s\\estrazione.txt" : "%s\\index.txt", g_sxDir);
     f = CreateFileA(path, FILE_APPEND_DATA, 0, NULL, OPEN_ALWAYS, 0, NULL);
     if (f != INVALID_HANDLE_VALUE) {
         char line[96];
-        wsprintfA(line, "%02X %lu ms%s\r\n", id, (unsigned long)(len / 4 * 1000ull / 20833),
-                  g_sxLen >= g_sxMaxSec * 20833u * 4u ? " (max length reached)" : "");
+        wsprintfA(line, "%02X %lu ms%s\r\n", id, (unsigned long)ms, looped ? " (max length reached)" : "");
         WriteFile(f, line, lstrlenA(line), &n, NULL); CloseHandle(f);
     }
 }
 
+static void SxFinish(void);
+static void InstallSoundCmdHook(void);
 static void SxTick(void) {                           /* once per emulated frame */
     if (!g_sxOn) return;
+    if (g_sxFast & 2) *(volatile int*)0x0B5CA570u = 1;    /* emulator: no frame limit */
     g_sxFrames++;
     switch (g_sxPhase) {
     case 0: if (g_sxFrames > 600) g_sxPhase = 1; break;      /* let the sound CPU boot */
@@ -849,6 +868,15 @@ static void SxTick(void) {                           /* once per emulated frame 
         }
         break; }
     case 3: if (g_sxFrames > 30) { g_sxIdx++; g_sxPhase = 1; } break;
+    case 4: if (g_sxAuto == 1) { g_sxAuto = 2; SxFinish(); } break;
+    }
+    static DWORD lastTitle;
+    if (g_sxAuto == 1 && g_gameWnd && GetTickCount() - lastTitle > 250) {
+        wchar_t t[128];
+        wsprintfW(t, TR(L"Radikal Bikers – Estrazione musica: %d / %d", L"Radikal Bikers – Extracting music: %d / %d"),
+                  g_sxIdx, g_sxN);
+        SetWindowTextW(g_gameWnd, t);
+        lastTitle = GetTickCount();
     }
 }
 
@@ -858,6 +886,7 @@ static void SxInit(void) {
     if (!GetEnvironmentVariableA("RB_SNDIDS", ids, sizeof ids)) return;
     char mx[16];
     if (GetEnvironmentVariableA("RB_SNDMAXSEC", mx, sizeof mx) && atoi(mx) > 0) g_sxMaxSec = atoi(mx);
+    if (GetEnvironmentVariableA("RB_SNDFAST", mx, sizeof mx)) g_sxFast = atoi(mx);   /* 1 audio, 2 frames, 3 both */
     char par[64];
     if (GetEnvironmentVariableA("RB_SNDPARAMS", par, sizeof par)) {          /* 5 hex bytes */
         char* q = par;
@@ -875,6 +904,203 @@ static void SxInit(void) {
     }
     g_sxBuf = (unsigned char*)HeapAlloc(GetProcessHeap(), 0, 1u << 20); g_sxCap = 1u << 20;
     g_sxOn = g_sxN > 0 && g_sxBuf;
+}
+
+/* ---- whole soundtracks (same as tools/makebrani.py): the pieces in the order
+   the game's sound scripts (68020 ROM tables) play them, joined with the
+   waveform jump taken out over 6 ms, resampled to 48 kHz (windowed sinc) */
+static const unsigned char kSgDiavola[] = { 0x39, 0x32, 0x33, 0x32, 0x34, 0x35, 0x36, 0x37, 0x38, 0x37, 0x38, 0x3C, 0x3D,
+    0x3F, 0x44, 0x43, 0x44, 0x45, 0x42, 0x51, 0x52, 0x51, 0x53, 0x3E, 0x3D, 0x40, 0x48, 0x46, 0x49, 0x3A, 0x54, 0x3B,
+    0x47, 0x55, 0x52, 0x51, 0x53, 0x4A, 0x4B, 0x4C, 0x4D, 0x4E, 0x4F, 0x50, 0x48, 0x46, 0x49, 0x3A, 0x41 };
+static const unsigned char kSgMargherita[] = { 0xB2, 0xB3, 0xB4, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB6,
+    0xB6, 0xB7, 0xB8, 0xAC, 0xAD, 0xAE, 0xAF, 0xB3, 0xB4, 0xB5, 0xB6, 0xB6, 0xB6, 0xB7, 0xB8 };
+static const unsigned char kSgMenu[] = { 0x39, 0x32, 0x33, 0x32, 0x34 };
+static const unsigned char kSgSelezione[] = { 0x39, 0x35, 0x36, 0x37, 0x38 };
+static const unsigned char kSgTitoli[] = { 0xBE, 0xB9, 0xBB, 0xB9, 0xBB, 0xB9, 0xBA, 0xBE, 0xBD, 0xBD, 0xBD, 0xBC, 0xBF };
+static const unsigned char kSgFinale[] = { 0x32, 0x33, 0x33, 0x32, 0x33, 0x34, 0x35, 0x36, 0x56, 0x45, 0x42, 0x51, 0x52, 0x53, 0x41 };
+static const unsigned char kSgBreve[] = { 0xB2, 0xB7, 0xB6, 0xB2, 0xB3, 0xB4, 0xB5 };
+static const struct { const char* name; const unsigned char* ids; int n, loop; } kSongs[] = {
+    { "gara_diavola", kSgDiavola, sizeof kSgDiavola, 0 }, { "gara_margherita", kSgMargherita, sizeof kSgMargherita, 0 },
+    { "menu", kSgMenu, sizeof kSgMenu, 1 }, { "selezione", kSgSelezione, sizeof kSgSelezione, 1 },
+    { "titoli", kSgTitoli, sizeof kSgTitoli, -1 }, { "finale", kSgFinale, sizeof kSgFinale, -1 },
+    { "breve", kSgBreve, sizeof kSgBreve, -1 } };
+
+static void SxWavHeader(HANDLE f, DWORD rate, DWORD bytes) {
+    struct { char riff[4]; DWORD size; char wave[8]; DWORD fmtLen; WORD fmt, ch; DWORD rate, bps; WORD align, bits;
+             char data[4]; DWORD dlen; } h = { {'R','I','F','F'}, 36 + bytes, {'W','A','V','E','f','m','t',' '}, 16, 1, 2,
+             rate, rate * 4, 4, 16, {'d','a','t','a'}, bytes };
+    DWORD n; WriteFile(f, &h, sizeof h, &n, NULL);
+}
+
+/* one extracted piece (20833 Hz stereo), without the silence around it */
+static short* SxLoadPiece(int id, DWORD* frames) {
+    char path[MAX_PATH]; DWORD n;
+    *frames = 0;
+    wsprintfA(path, "%s\\snd_%02X.wav", g_sxDir, id);
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    DWORD size = GetFileSize(f, NULL);
+    short* d = size > 44 ? (short*)HeapAlloc(GetProcessHeap(), 0, size) : NULL;
+    if (!d || !ReadFile(f, d, size, &n, NULL) || n != size) { CloseHandle(f); if (d) HeapFree(GetProcessHeap(), 0, d); return NULL; }
+    CloseHandle(f);
+    short* s = d + 22; DWORD fr = (size - 44) / 4, a = 0, b = fr;
+    while (a < b && !s[a * 2] && !s[a * 2 + 1]) a++;
+    while (b > a && !s[b * 2 - 2] && !s[b * 2 - 1]) b--;
+    memmove(d, s + a * 2, (b - a) * 4);
+    *frames = b - a;
+    return d;
+}
+
+#define SX_TAPS 32
+#define SX_PH 512
+static void SxBuildSongs(void) {
+    static float kern[SX_PH + 1][SX_TAPS];
+    for (int p = 0; p <= SX_PH; p++) {                      /* sinc x Blackman, one row per fractional phase */
+        float sum = 0;
+        for (int k = 0; k < SX_TAPS; k++) {
+            double u = (k - (SX_TAPS / 2 - 1)) - (double)p / SX_PH;
+            double sn = u == 0 ? 1 : sin(3.14159265358979 * u) / (3.14159265358979 * u);
+            double w = 0.42 + 0.5 * cos(3.14159265358979 * u / (SX_TAPS / 2)) + 0.08 * cos(2 * 3.14159265358979 * u / (SX_TAPS / 2));
+            kern[p][k] = (float)(sn * (fabs(u) < SX_TAPS / 2 ? w : 0)); sum += kern[p][k];
+        }
+        for (int k = 0; k < SX_TAPS; k++) kern[p][k] /= sum;
+    }
+    char path[MAX_PATH]; DWORD n;
+    wsprintfA(path, "%s\\brani.txt", g_sxDir);
+    HANDLE idx = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    const char* head = "# file  pezzo  inizio  durata   (frame a 48000 Hz) - generato dal DSOUND.dll\r\n"
+                       "# file  piece  start   length   (48000 Hz frames) - made by DSOUND.dll; 'loop <file> <n>' = loop point\r\n";
+    if (idx != INVALID_HANDLE_VALUE) WriteFile(idx, head, lstrlenA(head), &n, NULL);
+    for (unsigned si = 0; si < sizeof kSongs / sizeof kSongs[0]; si++) {
+        short* pc[64]; DWORD pf[64], total = 0; int ok = 1;
+        for (int k = 0; k < kSongs[si].n; k++) { pc[k] = SxLoadPiece(kSongs[si].ids[k], &pf[k]); total += pf[k]; ok &= pc[k] != NULL; }
+        short* in = ok && total ? (short*)HeapAlloc(GetProcessHeap(), 0, total * 4) : NULL;
+        DWORD start[65], pos = 0;
+        if (in) for (int k = 0; k < kSongs[si].n; k++) {
+            start[k] = pos;
+            memcpy(in + pos * 2, pc[k], pf[k] * 4);
+            if (k && pf[k]) {                               /* take the waveform jump at the join out over 6 ms */
+                const int SM = 20833 * 6 / 1000;
+                for (int c = 0; c < 2; c++) {
+                    int step = in[(pos - 1) * 2 + c] - in[pos * 2 + c];
+                    for (int i = 0; i < SM && i < (int)pf[k]; i++) {
+                        int v = in[(pos + i) * 2 + c] + step * (SM - i) / SM;
+                        in[(pos + i) * 2 + c] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+                    }
+                }
+            }
+            pos += pf[k];
+        }
+        for (int k = 0; k < kSongs[si].n; k++) if (pc[k]) HeapFree(GetProcessHeap(), 0, pc[k]);
+        if (!in) continue;
+        start[kSongs[si].n] = total;
+        DWORD outN = (DWORD)((unsigned long long)total * 48000 / 20833);
+        wsprintfA(path, "%s\\brano_%s.wav", g_sxDir, kSongs[si].name);
+        HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            SxWavHeader(f, 48000, outN * 4);
+            static short blk[8192 * 2];
+            for (DWORD j0 = 0; j0 < outN; j0 += 8192) {
+                DWORD m = outN - j0 < 8192 ? outN - j0 : 8192;
+                for (DWORD j = 0; j < m; j++) {
+                    double t = (double)(j0 + j) * 20833.0 / 48000.0;
+                    long i0 = (long)t; int ph = (int)((t - i0) * SX_PH + 0.5);
+                    float l = 0, r = 0;
+                    for (int k = 0; k < SX_TAPS; k++) {
+                        long i = i0 + k - (SX_TAPS / 2 - 1);
+                        if (i < 0 || i >= (long)total) continue;
+                        l += kern[ph][k] * in[i * 2]; r += kern[ph][k] * in[i * 2 + 1];
+                    }
+                    blk[j * 2] = (short)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+                    blk[j * 2 + 1] = (short)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+                }
+                WriteFile(f, blk, m * 4, &n, NULL);
+            }
+            CloseHandle(f);
+        }
+        HeapFree(GetProcessHeap(), 0, in);
+        if (idx == INVALID_HANDLE_VALUE) continue;
+        for (int k = 0; k < kSongs[si].n; k++) {
+            DWORD a = (DWORD)(((unsigned long long)start[k] * 48000 + 10416) / 20833);
+            DWORD b = k + 1 < kSongs[si].n ? (DWORD)(((unsigned long long)start[k + 1] * 48000 + 10416) / 20833) : outN;
+            char line[96]; wsprintfA(line, "brano_%s.wav %02X %lu %lu\r\n", kSongs[si].name, kSongs[si].ids[k],
+                                     (unsigned long)a, (unsigned long)(b - a));
+            WriteFile(idx, line, lstrlenA(line), &n, NULL);
+        }
+        if (kSongs[si].loop >= 0) {
+            char line[96]; wsprintfA(line, "loop brano_%s.wav %d\r\n", kSongs[si].name, kSongs[si].loop);
+            WriteFile(idx, line, lstrlenA(line), &n, NULL);
+        }
+    }
+    if (idx != INVALID_HANDLE_VALUE) CloseHandle(idx);
+}
+
+static void SxWriteReadme(void) {
+    char path[MAX_PATH]; DWORD n;
+    wsprintfA(path, "%s\\LEGGIMI - README.txt", g_sxDir);
+    HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    static const char t[] =
+        "Musica di Radikal Bikers riprodotta dal DSOUND.dll invece che dal processore sonoro emulato.\r\n"
+        "Estratta dal gioco con il pulsante \"Estrai musica\" del launcher.\r\n\r\n"
+        "snd_XX.wav = frammento numero XX (esadecimale). La musica del gioco e' una catena di frammenti\r\n"
+        "sul canale 0: il DLL li attacca senza giunture, indipendentemente dagli scatti del gioco.\r\n"
+        "brano_*.wav + brani.txt = colonne sonore intere, nell'ordine in cui il gioco suona i frammenti.\r\n\r\n"
+        "Si possono sostituire con versioni migliori (WAV PCM 8 o 16 bit, mono o stereo, qualsiasi\r\n"
+        "frequenza): ogni frammento deve avere la stessa durata dell'originale; un brano intero deve\r\n"
+        "avere i frammenti nelle posizioni scritte in brani.txt.\r\n\r\n"
+        "Per tornare alla musica originale: radikalb_fix.ini, sezione [Audio], ExternalMusic=0\r\n"
+        "(oppure rinominare questa cartella). estrazione.txt = elenco di tutti i suoni estratti.\r\n\r\n"
+        "----------------------------------------------------------------------\r\n\r\n"
+        "Radikal Bikers music played by DSOUND.dll instead of the emulated sound CPU.\r\n"
+        "Extracted from the game with the launcher's \"Extract music\" button.\r\n\r\n"
+        "snd_XX.wav = piece number XX (hexadecimal). The game's music is a chain of pieces on\r\n"
+        "channel 0: the DLL joins them seamlessly, regardless of the game's hitches.\r\n"
+        "brano_*.wav + brani.txt = whole soundtracks, in the order the game plays the pieces.\r\n\r\n"
+        "They can be replaced with better versions (PCM WAV 8 or 16 bit, mono or stereo, any\r\n"
+        "sample rate): each piece must keep the original length; a whole soundtrack must have its\r\n"
+        "pieces at the positions written in brani.txt.\r\n\r\n"
+        "To go back to the original music: radikalb_fix.ini, section [Audio], ExternalMusic=0\r\n"
+        "(or rename this folder). estrazione.txt = list of every extracted sound.\r\n";
+    WriteFile(f, t, sizeof t - 1, &n, NULL);
+    CloseHandle(f);
+}
+
+static void SxFinish(void) {
+    if (g_gameWnd) SetWindowTextW(g_gameWnd, TR(L"Radikal Bikers – Creazione dei brani interi...",
+                                                L"Radikal Bikers – Building the whole soundtracks..."));
+    SxBuildSongs();
+    SxWriteReadme();
+    wchar_t m[400];
+    wsprintfW(m, TR(L"Estrazione completata: %d frammenti musicali e 7 brani interi nella cartella \"musica\".\n\n"
+                    L"Il gioco ora si chiude: riavvialo per giocare con la musica esterna.",
+                    L"Extraction complete: %d music pieces and 7 whole soundtracks in the \"musica\" folder.\n\n"
+                    L"The game will now close: start it again to play with the external music."), g_sxKept);
+    MessageBoxW(g_gameWnd, m, L"Radikal Bikers", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+    TerminateProcess(GetCurrentProcess(), 0);      /* at once: the emulator does not need to shut down */
+}
+
+/* from the launcher: extract everything into <game>\musica (an existing folder is
+   kept as "musica (vecchia N)") */
+static int SxStartAuto(void) {
+    char dir[MAX_PATH], old[MAX_PATH + 32], *p;
+    GetModuleFileNameA(NULL, dir, MAX_PATH);
+    p = strrchr(dir, '\\'); strcpy(p ? p + 1 : dir, "musica");
+    if (GetFileAttributesA(dir) != INVALID_FILE_ATTRIBUTES)
+        for (int i = 1; i < 100; i++) {
+            wsprintfA(old, "%s (vecchia %d)", dir, i);
+            if (GetFileAttributesA(old) == INVALID_FILE_ATTRIBUTES) { MoveFileA(dir, old); break; }
+        }
+    CreateDirectoryA(dir, NULL);
+    if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES || !g_audStream) return 0;
+    lstrcpynA(g_sxDir, dir, sizeof g_sxDir);
+    for (int i = 0; i < 256; i++) g_sxIds[i] = (unsigned char)i;
+    g_sxN = 256; g_sxMaxSec = 30; g_sxFast = 3; g_sxIdx = 0; g_sxPhase = 0; g_sxFrames = 0; g_sxKept = 0;
+    if (!g_sxBuf) { g_sxBuf = (unsigned char*)HeapAlloc(GetProcessHeap(), 0, 1u << 20); g_sxCap = 1u << 20; }
+    if (!g_sxBuf) return 0;
+    g_sxAuto = 1; g_sxOn = 1;
+    InstallSoundCmdHook();
+    return 1;
 }
 
 static void __cdecl SoundCmd(unsigned data) {

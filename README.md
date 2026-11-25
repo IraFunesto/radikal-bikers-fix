@@ -37,7 +37,7 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - La versione PC di Radikal Bikers (`radikalb.exe`). **I file del gioco non sono inclusi.**
 - Windows 10 o 11.
 - Consigliato: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) versione 2.87.6 o successiva. Le versioni più vecchie si bloccano con alcuni programmi di registrazione video (per esempio Action!).
-- Per estrarre la musica: [Python 3](https://www.python.org/) con `numpy` e `scipy` (`pip install numpy scipy`).
+- Solo per sostituire un brano con una registrazione (facoltativo): [Python 3](https://www.python.org/) con `numpy` e `scipy` (`pip install numpy scipy`). Per tutto il resto non serve.
 
 ### Installazione
 
@@ -47,15 +47,13 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 
 #### Musica esterna (facoltativa ma consigliata)
 
-La musica non è inclusa: si estrae dal proprio gioco con lo script apposito.
+La musica non è inclusa: si estrae dal proprio gioco con il pulsante **Estrai la musica dal gioco...** del launcher (riquadro "Video e audio"). Non serve nessun altro programma.
 
-```
-python tools\estrai_musica.py "C:\percorso\del\gioco"
-```
-
-Il gioco parte muto, suona ogni suono da solo e il DLL lo salva. Ci vogliono circa 20-30 minuti, poi il gioco viene chiuso e viene creata la cartella `musica` con:
+Il gioco parte in una piccola finestra, senza suoni, e nel titolo mostra l'avanzamento ("Estrazione musica: 120 / 256"). Ci vogliono circa 2 minuti, poi compare un messaggio, il gioco si chiude e viene creata la cartella `musica` con:
 - `snd_XX.wav`: i singoli frammenti musicali;
 - `brano_*.wav` e `brani.txt`: le colonne sonore intere, nell'ordine in cui le suona il gioco (preso dalle tabelle della ROM).
+
+Riavvia il gioco per giocare con la musica esterna. Se la cartella `musica` c'era già, viene conservata come `musica (vecchia 1)`, `musica (vecchia 2)`… Una volta fatto, il pulsante diventa **Estrai di nuovo la musica...**.
 
 Finché il gioco segue la sequenza del brano, il file viene suonato di seguito, senza giunzioni. Ai cambi di scena (fine gara, menu, pausa) il DLL segue i comandi del gioco.
 
@@ -146,7 +144,7 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - The PC version of Radikal Bikers (`radikalb.exe`). **Game files are not included.**
 - Windows 10 or 11.
 - Recommended: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) version 2.87.6 or later. Older versions crash with some video recording tools (for example Action!).
-- To extract the music: [Python 3](https://www.python.org/) with `numpy` and `scipy` (`pip install numpy scipy`).
+- Only to replace a soundtrack with a recording (optional): [Python 3](https://www.python.org/) with `numpy` and `scipy` (`pip install numpy scipy`). Nothing else needs it.
 
 ### Installation
 
@@ -156,15 +154,13 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 
 #### External music (optional but recommended)
 
-The music is not included: you extract it from your own copy of the game with the provided script.
+The music is not included: you extract it from your own copy of the game with the launcher's **Extract the music from the game...** button ("Video and audio" box). No other program is needed.
 
-```
-python tools\estrai_musica.py "C:\path\to\the\game"
-```
-
-The game starts muted, plays every sound on its own and the DLL saves it. It takes about 20-30 minutes; then the game is closed and the `musica` folder is created with:
+The game starts in a small window, without sound, and shows the progress in its title ("Extracting music: 120 / 256"). It takes about 2 minutes; then a message appears, the game closes and the `musica` folder is created with:
 - `snd_XX.wav`: the individual music pieces;
 - `brano_*.wav` and `brani.txt`: the whole soundtracks, in the order the game plays them (taken from the ROM tables).
+
+Start the game again to play with the external music. If a `musica` folder was already there, it is kept as `musica (vecchia 1)`, `musica (vecchia 2)`… Once done, the button reads **Extract the music again...**.
 
 While the game follows the soundtrack's sequence, the file plays straight through, with no joins. On scene changes (end of race, menus, pause) the DLL follows the game's commands.
 
