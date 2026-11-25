@@ -92,7 +92,31 @@ static int g_musLast[2];                  /* last sample written (after volume) 
 static int g_musStep[2], g_musStepLeft;   /* jump still being taken out */
 
 /* ---- loading ---------------------------------------------------------- */
-/* read any PCM WAV into 48 kHz stereo; trim = drop the silence at both ends */
+#include "flac.c"
+
+/* FLAC frames -> 16-bit mono/stereo */
+typedef struct { short* out; DWORD n, cap; int ch; } MusFlacSink;
+static void MusFlacFrame(void* user, int* const* c, int nch, int block, int bps) {
+    MusFlacSink* s = (MusFlacSink*)user;
+    int oc = nch >= 2 ? 2 : 1;
+    if (s->n + block > s->cap) {
+        DWORD cap = (s->n + block) * 2 + 65536;
+        short* nb = s->out ? (short*)HeapReAlloc(GetProcessHeap(), 0, s->out, cap * oc * 2)
+                           : (short*)HeapAlloc(GetProcessHeap(), 0, cap * oc * 2);
+        if (!nb) return;
+        s->out = nb; s->cap = cap;
+    }
+    for (int i = 0; i < block; i++)
+        for (int k = 0; k < oc; k++) {
+            int v = c[k][i];
+            v = bps > 16 ? v >> (bps - 16) : v << (16 - bps);
+            s->out[(s->n + i) * oc + k] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+    s->n += block; s->ch = oc;
+}
+
+/* read a WAV (PCM 8/16/24/32 bit or float) or FLAC file into 48 kHz stereo;
+   trim = drop the silence at both ends */
 static short* MusDecode(const char* path, int trim, DWORD* outFrames) {
     *outFrames = 0;
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -102,17 +126,47 @@ static short* MusDecode(const char* path, int trim, DWORD* outFrames) {
     if (!d || !ReadFile(f, d, size, &n, NULL) || n != size) { CloseHandle(f); if (d) HeapFree(GetProcessHeap(), 0, d); return NULL; }
     CloseHandle(f);
     /* walk RIFF chunks */
-    int ch = 0, bits = 0; DWORD rate = 0; unsigned char* data = NULL; DWORD dlen = 0;
+    int ch = 0, bits = 0, tag = 1; DWORD rate = 0; unsigned char* data = NULL; DWORD dlen = 0;
+    short* conv = NULL;                              /* FLAC or 24/32-bit WAV converted to 16 bit */
     if (size >= 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WAVE", 4)) {
         for (DWORD o = 12; o + 8 <= size; ) {
             DWORD cl = *(DWORD*)(d + o + 4);
             if (!memcmp(d + o, "fmt ", 4) && cl >= 16) {
+                tag = *(WORD*)(d + o + 8);
+                if (tag == 0xFFFE && cl >= 40) tag = *(WORD*)(d + o + 8 + 24);   /* WAVE_FORMAT_EXTENSIBLE */
                 ch = *(WORD*)(d + o + 10); rate = *(DWORD*)(d + o + 12); bits = *(WORD*)(d + o + 22);
             } else if (!memcmp(d + o, "data", 4)) { data = d + o + 8; dlen = cl; if (o + 8 + dlen > size) dlen = size - o - 8; }
             o += 8 + cl + (cl & 1);
         }
+        if (data && ch >= 1 && ch <= 8 && (bits == 24 || bits == 32 || ch > 2)) {
+            int bpsm = bits / 8, oc = ch >= 2 ? 2 : 1;
+            DWORD nf = dlen / (ch * bpsm);
+            conv = (short*)HeapAlloc(GetProcessHeap(), 0, (nf ? nf : 1) * oc * 2);
+            if (conv) {
+                for (DWORD i = 0; i < nf; i++)
+                    for (int k = 0; k < oc; k++) {
+                        const unsigned char* q = data + (i * ch + k) * bpsm;
+                        int v;
+                        if (bits == 8) v = (q[0] - 128) << 8;
+                        else if (bits == 16) v = *(const short*)q;
+                        else if (bits == 24) v = (signed char)q[2] << 8 | q[1];
+                        else if (tag == 3) { float x = *(const float*)q * 32768.0f; v = x > 32767 ? 32767 : x < -32768 ? -32768 : (int)x; }
+                        else v = *(const int*)q >> 16;
+                        conv[i * oc + k] = (short)v;
+                    }
+                data = (unsigned char*)conv; dlen = nf * oc * 2; ch = oc; bits = 16;
+            }
+        }
+    } else if (size >= 4 && !memcmp(d, "fLaC", 4)) {
+        MusFlacSink sk = { 0 }; FlacInfo fi;
+        FlacDecode(d, size, &fi, MusFlacFrame, &sk);
+        if (sk.n) { conv = sk.out; data = (unsigned char*)conv; dlen = sk.n * sk.ch * 2; ch = sk.ch; bits = 16; rate = fi.rate; }
+        else if (sk.out) HeapFree(GetProcessHeap(), 0, sk.out);
     }
-    if (!data || (ch != 1 && ch != 2) || (bits != 8 && bits != 16) || rate < 4000) { HeapFree(GetProcessHeap(), 0, d); return NULL; }
+    if (!data || (ch != 1 && ch != 2) || (bits != 8 && bits != 16) || rate < 4000) {
+        if (conv) HeapFree(GetProcessHeap(), 0, conv);
+        HeapFree(GetProcessHeap(), 0, d); return NULL;
+    }
     DWORD inF = dlen / (ch * bits / 8);
     #define SMP(i, c) (bits == 16 ? ((short*)data)[(i) * ch + ((c) < ch ? (c) : 0)] \
                                   : (short)((((unsigned char*)data)[(i) * ch + ((c) < ch ? (c) : 0)] - 128) << 8))
@@ -157,6 +211,7 @@ static short* MusDecode(const char* path, int trim, DWORD* outFrames) {
         *outFrames = outF;
     }
     #undef SMP
+    if (conv) HeapFree(GetProcessHeap(), 0, conv);
     HeapFree(GetProcessHeap(), 0, d);
     return out;
 }
@@ -167,6 +222,7 @@ static void MusLoad(int id) {                       /* single piece snd_XX.wav *
     m->tried = 1; m->id = id; m->prevId = -1; m->file = -1;
     char path[MAX_PATH];
     wsprintfA(path, "%s\\snd_%02X.wav", g_musDir, id);
+    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) wsprintfA(path, "%s\\snd_%02X.flac", g_musDir, id);
     m->pcm = MusDecode(path, 1, &m->frames);
 }
 
@@ -353,7 +409,7 @@ static short* MusReplace(int fi, const short* ref, DWORD refN, const char* path,
     char line[400];
     DWORD repN; short* rp = MusDecode(path, 0, &repN);
     if (!rp) {
-        wsprintfA(line, "%s: file non letto, serve un WAV PCM 8 o 16 bit / file not read, a PCM WAV 8 or 16 bit is needed", name);
+        wsprintfA(line, "%s: file non letto, serve un WAV o un FLAC / file not read, a WAV or FLAC file is needed", name);
         MusReport(line); return NULL;
     }
     DWORD rbN, pbN, reN, peN;
@@ -528,11 +584,14 @@ static DWORD WINAPI MusLoadSongs(LPVOID unused) {
         char* dot = strrchr(nm, '.'); if (dot) *dot = 0;
         /* folders extracted before 2026-11-26 call the Capricciosa soundtrack "gara_margherita" */
         if (!lstrcmpiA(nm, "gara_margherita")) lstrcpyA(nm, "gara_capricciosa");
-        wsprintfA(path, "%s\\sostituzioni\\%s.wav", g_musDir, nm);
-        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
-            wsprintfA(path, "%s\\sostituzioni\\brano_%s.wav", g_musDir, nm);
-            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) continue;
+        static const char* const kFmt[4] = { "%s\\sostituzioni\\%s.wav", "%s\\sostituzioni\\%s.flac",
+                                             "%s\\sostituzioni\\brano_%s.wav", "%s\\sostituzioni\\brano_%s.flac" };
+        int found = 0;
+        for (int v = 0; v < 4 && !found; v++) {
+            wsprintfA(path, kFmt[v], g_musDir, nm);
+            found = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
         }
+        if (!found) continue;
         short* np = MusReplace(fi, pcm[fi], frames[fi], path, nm);
         if (np) { HeapFree(GetProcessHeap(), 0, pcm[fi]); pcm[fi] = np; }
     }

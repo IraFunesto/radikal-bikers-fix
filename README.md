@@ -59,7 +59,7 @@ Finché il gioco segue la sequenza del brano, il file viene suonato di seguito, 
 #### Sostituire un brano con una registrazione migliore
 
 1. Crea la cartella `musica\sostituzioni`.
-2. Mettici la registrazione in formato **WAV** (PCM 8 o 16 bit, mono o stereo, qualsiasi frequenza), con il nome del brano che sostituisce:
+2. Mettici la registrazione in formato **WAV** (8, 16, 24 o 32 bit) oppure **FLAC**, mono o stereo, qualsiasi frequenza, con il nome del brano che sostituisce (estensione `.wav` o `.flac`):
 
    | File | Brano |
    |---|---|
@@ -72,7 +72,7 @@ Finché il gioco segue la sequenza del brano, il file viene suonato di seguito, 
    `gara_diavola: OK, 33 pezzi su 49 riconosciuti, inizio 18 ms, velocita' +0.27 %, volume x0.20`.
    Se la registrazione non è dello stesso brano, il file lo dice e resta la musica originale.
 
-Le registrazioni MP3 o M4A vanno prima convertite in WAV (per esempio con Audacity: File → Esporta → WAV). La cartella `sostituzioni` viene conservata anche se si rifà l'estrazione.
+Le registrazioni MP3 o M4A vanno prima convertite in WAV o FLAC (per esempio con Audacity: File → Esporta). La cartella `sostituzioni` viene conservata anche se si rifà l'estrazione.
 
 ### Gioco online
 
@@ -177,7 +177,7 @@ While the game follows the soundtrack's sequence, the file plays straight throug
 #### Replacing a soundtrack with a better recording
 
 1. Create the folder `musica\sostituzioni`.
-2. Put the recording there as a **WAV** file (PCM 8 or 16 bit, mono or stereo, any sample rate), named after the soundtrack it replaces:
+2. Put the recording there as a **WAV** (8, 16, 24 or 32 bit) or **FLAC** file, mono or stereo, any sample rate, named after the soundtrack it replaces (`.wav` or `.flac` extension):
 
    | File | Soundtrack |
    |---|---|
@@ -190,7 +190,7 @@ While the game follows the soundtrack's sequence, the file plays straight throug
    `gara_diavola: OK, 33 pieces of 49 recognised, start 18 ms, speed +0.27 %, volume x0.20`.
    If the recording is not the same soundtrack, the file says so and the original music stays.
 
-MP3 or M4A recordings must be converted to WAV first (for example with Audacity: File → Export → WAV). The `sostituzioni` folder is kept when the music is extracted again.
+MP3 or M4A recordings must be converted to WAV or FLAC first (for example with Audacity: File → Export). The `sostituzioni` folder is kept when the music is extracted again.
 
 ### Online play
 
