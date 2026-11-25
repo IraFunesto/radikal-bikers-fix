@@ -55,6 +55,8 @@ static int g_songFirst[MUS_FILES], g_songCount[MUS_FILES], g_songLoop[MUS_FILES]
 #define MUS_CANDS 64
 static int g_candF[MUS_CANDS], g_candI[MUS_CANDS], g_cands;
 static int g_musAhead;                    /* pieces the player has started before the game asked */
+#define MUS_QMAX 64
+static int g_musQ[MUS_QMAX], g_musQn;     /* pieces the game asked for that the player has not reached yet */
 static int SongNext(int f, int i) { return i + 1 < g_songCount[f] ? i + 1 : g_songLoop[f]; }
 static char g_musDir[MAX_PATH];
 static int g_musOn;
@@ -275,6 +277,10 @@ static DWORD MusRender(short* dst, DWORD n, int paused) {
                        m->id, g_mus[g_musNext].id);
                 (void)prev;
                 g_musCur = g_musNext; g_musNext = -1; g_musCurPos = 0; g_musWaiting = 0; g_musCurCmd = g_musNextCmd;
+                if (g_musQn) {                                   /* already asked for: goes on after this one */
+                    g_musNext = g_musQ[0]; g_musNextAt = g_mus[g_musCur].frames;
+                    memmove(g_musQ, g_musQ + 1, --g_musQn * sizeof g_musQ[0]);
+                }
                 if (!seamless && g_mus[g_musCur].frames) {
                     for (int c = 0; c < 2; c++)
                         g_musStep[c] = g_musLast[c] - (g_mus[g_musCur].pcm[c] * g_musGain >> 8);
@@ -290,7 +296,7 @@ static DWORD MusRender(short* dst, DWORD n, int paused) {
             if (!g_musWaiting) { g_musWaiting = 1; g_musWaitStart = timeGetTime(); MusLog("wait after %02X", m->id, 0); }
             if (timeGetTime() - g_musWaitStart < MUS_WAIT_MS) return done;   /* wait for the next command */
             MusLog("end %02X (no next piece)", m->id, 0);
-            g_musCur = -1; g_musWaiting = 0; g_cands = 0; g_musAhead = 0; continue;               /* nothing came: music ended */
+            g_musCur = -1; g_musWaiting = 0; g_cands = 0; g_musAhead = 0; g_musQn = 0; continue;               /* nothing came: music ended */
         }
         DWORD k = endAt - g_musCurPos;
         if (k > n - done) k = n - done;
@@ -363,7 +369,7 @@ static DWORD WINAPI MusThread(LPVOID unused) {
                    for the next piece only when it has finished: starting ours a bit later
                    leaves every join a safety margin against game stalls */
                 DWORD f = g_musCutReq && !g_musStopReq ? MUS_DELAY : MUS_FADE; memset(tmp, 0, f * 4); g_musLast[0] = g_musLast[1] = 0; g_musStepLeft = 0;
-                if (g_musStopReq) { g_musCur = -1; g_musNext = -1; }
+                if (g_musStopReq) { g_musCur = -1; g_musNext = -1; g_musQn = 0; }
                 MusWrite(at, tmp, f);                               /* silence over the old tail */
                 at = (at + f * 4) % MUS_BUF;
             }
@@ -427,12 +433,23 @@ static void MusPlay(int id) {
         LeaveCriticalSection(&g_musLock);
         return;
     }
-    int seg = MusPick(id, g_musNext >= 0 ? g_musNext : g_musCur);
+    int seg = MusPick(id, g_musQn ? g_musQ[g_musQn - 1] : g_musNext >= 0 ? g_musNext : g_musCur);
     if (seg < 0) { LeaveCriticalSection(&g_musLock); return; }
     if (!inSong && g_musAhead > 0) {                     /* the game left the soundtrack: cut now */
         MusTrackStart(id);
         MusLog("start %02X (game left the soundtrack, segment %d)", id, seg);
-        g_musCur = seg; g_musCurPos = 0; g_musNext = -1; g_musCutReq = 1; g_musCurCmd = pos;
+        g_musCur = seg; g_musCurPos = 0; g_musNext = -1; g_musQn = 0; g_musCutReq = 1; g_musCurCmd = pos;
+        g_musWaiting = 0;
+        LeaveCriticalSection(&g_musLock);
+        return;
+    }
+    if (inSong && g_musCur >= 0) {
+        /* the next piece of the soundtrack: played when the current one (and those
+           already asked for) end. Never cut short: after a pause or a hitch the game
+           sometimes asks for many pieces at once, the music just goes on. */
+        if (g_musNext < 0) { g_musNext = seg; g_musNextAt = g_mus[g_musCur].frames; g_musNextCmd = pos; }
+        else if (g_musQn < MUS_QMAX) g_musQ[g_musQn++] = seg;
+        MusLog("next %02X (queued %d)", id, g_musQn);
         g_musWaiting = 0;
         LeaveCriticalSection(&g_musLock);
         return;
@@ -451,7 +468,7 @@ static void MusPlay(int id) {
         MusLog("next %02X, %d ms before the end", id, (int)(((long long)len - (long long)off) * 1000 / (long long)MUS_RATE));
     } else {
         MusLog(seg >= 256 ? "start %02X (soundtrack segment %d)" : "start %02X (single piece %d)", id, seg);
-        g_musCur = seg; g_musCurPos = 0; g_musNext = -1; g_musCutReq = 1; g_musCurCmd = pos;
+        g_musCur = seg; g_musCurPos = 0; g_musNext = -1; g_musQn = 0; g_musCutReq = 1; g_musCurCmd = pos;
     }
     g_musWaiting = 0;
     LeaveCriticalSection(&g_musLock);
@@ -459,14 +476,23 @@ static void MusPlay(int id) {
 
 static void MusStop(void) {
     EnterCriticalSection(&g_musLock);
-    g_cands = 0; g_musAhead = 0;
+    g_cands = 0; g_musAhead = 0; g_musQn = 0;
     if (g_musCur >= 0 || g_musNext >= 0) { g_musStopReq = 1; MusLog("stop", 0, 0); }
     LeaveCriticalSection(&g_musLock);
 }
 
-/* Feed every byte the 68020 sends to the sound CPU. Bytes to pass on are given
-   to fwd(); a channel-0 "play" of a piece we have is swallowed. */
-static unsigned char g_musMsg[8]; static int g_musMsgLen, g_musMsgNeed, g_musFFRun;
+/* Feed every byte the 68020 sends to the sound CPU; fwd() passes it on.
+   The game writes sound commands from two places, and now and then one command
+   lands in the middle of another (e.g. "26 5D 08 FC 86 69 | 41 10 6A | 20 38 ..."),
+   so counting message lengths can lose track. A music piece on channel 0 is
+   therefore recognised by its shape anywhere in the stream:
+       20 id FF p1 80 | vol p4
+   its volume byte goes to the sound CPU as 0 (it keeps the timing: the game waits
+   for channel 0 to finish before the next piece) and our player plays it.
+   Lengths are still counted, only to see "stop channel 0" (C0) and FF FF FF FF. */
+static unsigned char g_musWin[5];          /* last 5 bytes, oldest first */
+static int g_musPend = -1;                 /* play seen, waiting for its last byte */
+static int g_musMsgLen, g_musFFRun;        /* bytes left of the current message (length count) */
 static int MusMsgLen(unsigned b) {
     switch (b & 0xF0) {
     case 0x20: return 7;                                 /* play: ch, id, 5 params */
@@ -474,36 +500,36 @@ static int MusMsgLen(unsigned b) {
     default: return 1;                                   /* stop (Cx), FF and the rest */
     }
 }
+static int MusHave(int id) {
+    MusLoad(id);
+    if (g_mus[id].pcm) return 1;
+    for (int i = 256; g_musSongsReady && i < g_musSegs; i++) if (g_mus[i].id == id) return 1;
+    return 0;
+}
+static void MusPush(unsigned b) { memmove(g_musWin, g_musWin + 1, 4); g_musWin[4] = (unsigned char)b; }
 static void MusFeed(unsigned b, void (*fwd)(unsigned)) {
     b &= 0xFF;
     if (!g_musOn) { fwd(b); return; }
-    if (g_musMsgLen == 0) {
-        g_musMsgNeed = MusMsgLen(b);
-        if (b == 0xFF) { if (++g_musFFRun == 4) MusStop(); } else g_musFFRun = 0;
-        if (b == 0xC0) MusStop();
-        if (b != 0x20) { fwd(b); if (g_musMsgNeed > 1) g_musMsgLen = -(g_musMsgNeed - 1); return; }
-    }
-    if (g_musMsgLen < 0) { fwd(b); g_musMsgLen++; return; }   /* rest of a passed-on message */
-    g_musMsg[g_musMsgLen++] = (unsigned char)b;               /* collecting "20 ..." */
-    if (g_musMsgLen < 7) return;
-    g_musMsgLen = 0;
-    int id = g_musMsg[1];
-    int have = 0;
-    if (g_musMsg[4] == 0x80) {                                /* sanity: param 3 = 0x80 | channel */
-        MusLoad(id);
-        have = g_mus[id].pcm != NULL;
-        for (int i = 256; !have && g_musSongsReady && i < g_musSegs; i++) have = g_mus[i].id == id;
-    }
-    if (have && MusStart()) {
-        /* the sound CPU still plays the piece, at volume 0: the game waits for
-           channel 0 to finish before asking for the next piece, so it keeps the
-           timing; what is heard comes from our player */
-        g_musMsg[5] = 0;
-        for (int i = 0; i < 7; i++) fwd(g_musMsg[i]);
+    if (g_musPend >= 0) {                                /* last byte of a music play */
+        int id = g_musPend;
+        g_musPend = -1; fwd(b); MusPush(b);
+        g_musMsgLen = 0;                                 /* lengths are in step again after it */
         MusPlay(id);
         return;
     }
-    for (int i = 0; i < 7; i++) fwd(g_musMsg[i]);             /* not music: to the sound CPU */
+    if (g_musWin[0] == 0x20 && g_musWin[2] == 0xFF && g_musWin[4] == 0x80 && MusHave(g_musWin[1]) && MusStart()) {
+        g_musPend = g_musWin[1];
+        fwd(0); MusPush(b);                              /* volume 0 on the sound CPU */
+        return;
+    }
+    if (g_musMsgLen > 0) g_musMsgLen--;
+    else {
+        int need = MusMsgLen(b);
+        if (b == 0xFF) { if (++g_musFFRun == 4) MusStop(); } else g_musFFRun = 0;
+        if (b == 0xC0) MusStop();
+        g_musMsgLen = need - 1;
+    }
+    fwd(b); MusPush(b);
 }
 
 static void MusInit(const char* ini) {
