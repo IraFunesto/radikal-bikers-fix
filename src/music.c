@@ -238,6 +238,116 @@ static void MusReport(const char* line) {
 
 }
 
+/* The recording has the soundtrack's sections in another order, or not all of them
+   (recordings are often edited, or loop differently): every piece is looked for
+   anywhere in it. A piece that follows the previous one in the recording too is
+   taken straight on (no join); a piece the recording does not have stays the
+   game's own. Returns the new pcm, or NULL when fewer than half the pieces are found. */
+static short* MusReplacePieces(int fi, const short* ref, DWORD refN, const short* rp, DWORD repN,
+                               const float* rb, const float* pb, DWORD pbN,
+                               const float* re, const float* pe, DWORD peN, const char* name) {
+    int cnt = g_songCount[fi], found = 0, joined = 0;
+    long* src = (long*)HeapAlloc(GetProcessHeap(), 0, (cnt + 1) * sizeof(long));   /* 8 kHz position, -1 = game's own */
+    char* cont = (char*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cnt + 1);
+    float* pc = (float*)HeapAlloc(GetProcessHeap(), 0, (peN + 1) * sizeof(float));
+    short* out = NULL;
+    char line[300];
+    if (!src || !cont || !pc) goto fail;
+    for (int k = 0; k < cnt; k++) {
+        const MusPiece* m = &g_mus[g_songFirst[fi] + k];
+        long s8 = (long)((m->pcm - ref) / 2) / 6, len8 = (long)(m->frames / 6);
+        long qn = len8 < 4000 ? len8 : 4000;
+        float r;
+        src[k] = -1;
+        if (qn < 800) continue;
+        if (k && src[k - 1] >= 0) {                          /* right after the previous one? */
+            long g = src[k - 1] + (long)(g_mus[g_songFirst[fi] + k - 1].frames / 6);
+            long p = MusMatch(rb + s8, qn, pb, pbN, g - 64, g + 64, &r);
+            if (r >= 0.3f) { src[k] = p; cont[k] = 1; found++; joined++; continue; }
+        }
+        for (int j = 0; j < k && src[k] < 0; j++)            /* the same piece was found already */
+            if (g_mus[g_songFirst[fi] + j].id == m->id && src[j] >= 0) src[k] = src[j];
+        if (src[k] >= 0) { found++; continue; }
+        /* anywhere: candidates from the note onsets, then the waveform around each */
+        long es = s8 / 80, el = len8 / 80 > 300 ? 300 : len8 / 80;
+        if (el < 50) continue;
+        double qq = 0; for (long i = 0; i < el; i++) qq += (double)re[es + i] * re[es + i];
+        for (long d = 0; d + el <= (long)peN; d++) {
+            double c = 0, xx = 0;
+            for (long i = 0; i < el; i++) { c += (double)re[es + i] * pe[d + i]; xx += (double)pe[d + i] * pe[d + i]; }
+            pc[d] = (float)(c / sqrt(qq * xx + 1e-9));
+        }
+        float best = 0; long bp = -1;
+        for (int cand = 0; cand < 6; cand++) {
+            long cm = -1; float cv = -2;
+            for (long d = 0; d + el <= (long)peN; d++) if (pc[d] > cv) { cv = pc[d]; cm = d; }
+            if (cm < 0 || cv < 0.2f) break;
+            for (long d = cm - 50; d <= cm + 50; d++) if (d >= 0 && d < (long)peN) pc[d] = -2;   /* next candidate elsewhere */
+            long p = MusMatch(rb + s8, qn, pb, pbN, cm * 80 - 240, cm * 80 + 240, &r);
+            if (r > best) { best = r; bp = p; }
+        }
+        if (best >= 0.35f) { src[k] = bp; found++; }
+    }
+    if (found * 2 < cnt) goto fail;
+    {
+        /* lengths: up to the next piece when it follows in the recording too */
+        DWORD total = 0;
+        DWORD* len = (DWORD*)HeapAlloc(GetProcessHeap(), 0, (cnt + 1) * sizeof(DWORD));
+        if (!len) goto fail;
+        for (int k = 0; k < cnt; k++) {
+            len[k] = g_mus[g_songFirst[fi] + k].frames;
+            if (k + 1 < cnt && cont[k + 1]) len[k] = (DWORD)((src[k + 1] - src[k]) * 6);
+            if (src[k] >= 0 && (DWORD)(src[k] * 6) + len[k] > repN) len[k] = repN > (DWORD)(src[k] * 6) ? repN - (DWORD)(src[k] * 6) : 1;
+            total += len[k];
+        }
+        /* loudness of the recording's pieces against the game's */
+        double er = 0, ep = 0; int peak = 1; DWORD nr = 0, np = 0;
+        for (int k = 0; k < cnt; k++) {
+            if (src[k] < 0) continue;
+            const MusPiece* m = &g_mus[g_songFirst[fi] + k];
+            for (DWORD i = 0; i < m->frames * 2; i += 7) { er += (double)m->pcm[i] * m->pcm[i]; nr++; }
+            for (DWORD i = 0; i < len[k] * 2; i += 7) { int v = rp[src[k] * 12 + i]; ep += (double)v * v; np++; if (abs(v) > peak) peak = abs(v); }
+        }
+        double gain = sqrt((er / (nr + 1)) / (ep / (np + 1) + 1));
+        if (gain * peak > 32767) gain = 32767.0 / peak;
+        out = (short*)HeapAlloc(GetProcessHeap(), 0, total * 4 + 4);
+        if (!out) { HeapFree(GetProcessHeap(), 0, len); goto fail; }
+        DWORD o = 0;
+        for (int k = 0; k < cnt; k++) {
+            MusPiece* m = &g_mus[g_songFirst[fi] + k];
+            const short* from = m->pcm;                      /* read before it is moved */
+            short* dst = out + o * 2;
+            for (DWORD i = 0; i < len[k] * 2; i++) {
+                double v = src[k] >= 0 ? rp[src[k] * 12 + i] * gain : (i < m->frames * 2 ? from[i] : 0);
+                dst[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+            }
+            if (o && !cont[k]) {                             /* a real join: take the waveform jump out (6 ms) */
+                for (int c = 0; c < 2; c++) {
+                    int step = out[(o - 1) * 2 + c] - dst[c];
+                    for (int i = 0; i < 288 && i < (int)len[k]; i++) {
+                        int v = dst[i * 2 + c] + step * (288 - i) / 288;
+                        dst[i * 2 + c] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+                    }
+                }
+            }
+            m->pcm = dst; m->frames = len[k];
+            o += len[k];
+        }
+        HeapFree(GetProcessHeap(), 0, len);
+        wsprintfA(line, "%s: OK con struttura diversa / OK with a different structure: %d pezzi su %d dalla registrazione / pieces of %d "
+                  "from the recording (%d di seguito / in a row), %d dal gioco / from the game, volume x%d.%02d",
+                  name, found, cnt, cnt, joined, cnt - found, (int)gain, (int)(gain * 100) % 100);
+        MusReport(line);
+    }
+    HeapFree(GetProcessHeap(), 0, src); HeapFree(GetProcessHeap(), 0, cont); HeapFree(GetProcessHeap(), 0, pc);
+    return out;
+fail:
+    if (src) HeapFree(GetProcessHeap(), 0, src);
+    if (cont) HeapFree(GetProcessHeap(), 0, cont);
+    if (pc) HeapFree(GetProcessHeap(), 0, pc);
+    return NULL;
+}
+
 /* returns the new pcm (the segments of file fi now point into it), or NULL */
 static short* MusReplace(int fi, const short* ref, DWORD refN, const char* path, const char* name) {
     char line[400];
@@ -305,9 +415,14 @@ static short* MusReplace(int fi, const short* ref, DWORD refN, const char* path,
             MusLog("align: piece at %d ms -> %d ms in the recording", (int)(st[k] / 8), (int)(pos[k] / 8));
         }
         if (good < 2 || good * 2 < cnt) {
-            wsprintfA(line, "%s: NON allineato, trovati solo %d pezzi su %d: e' davvero lo stesso brano? / NOT aligned, "
-                      "only %d of %d pieces found: is it really the same soundtrack?", name, good, cnt, good, cnt);
-            MusReport(line); goto done;
+            /* it does not follow the game from start to end: look for every piece in it */
+            out = MusReplacePieces(fi, ref, refN, rp, repN, rb, pb, pbN, re, pe, peN, name);
+            if (!out) {
+                wsprintfA(line, "%s: NON allineato, trovati solo %d pezzi su %d: e' davvero lo stesso brano? / NOT aligned, "
+                          "only %d of %d pieces found: is it really the same soundtrack?", name, good, cnt, good, cnt);
+                MusReport(line);
+            }
+            goto done;
         }
         /* pieces not recognised: from their neighbours */
         for (int k = 0; k < cnt; k++) {
