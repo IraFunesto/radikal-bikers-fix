@@ -149,8 +149,7 @@ static void CfgLoad(void) {
     g_cfg.lang = !lstrcmpiA(lang, "it") ? 1 : !lstrcmpiA(lang, "en") ? 2 : 0;
     LangApply();
     g_cfg.musVol = GetPrivateProfileIntA("Audio", "MusicVolume", 100, g_ini);
-    if (g_cfg.musVol < 0) g_cfg.musVol = 100;
-    if (g_cfg.musVol > 100) g_cfg.musVol = 100;     /* 100 % is already full level */
+    if (g_cfg.musVol < 0 || g_cfg.musVol > 200) g_cfg.musVol = 100;
     g_cfg.linkId = GetPrivateProfileIntA("Link", "Id", 0, g_ini);
     if (g_cfg.linkId < 0 || g_cfg.linkId > 2) g_cfg.linkId = 0;
     GetPrivateProfileStringA("Link", "Mode", "udp", mode, sizeof mode, g_ini);
@@ -997,7 +996,7 @@ static int RunLauncher(void) {
     L.vinfo = LMake(L"STATIC", L"", 0, S(26), S(122), S(510), S(20), ID_VINFO);
     LMake(L"STATIC", TR(L"Volume musica:", L"Music volume:"), 0, S(26), S(154), S(92), S(20), 0);
     L.musVol = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(150), S(120), S(300), ID_MUSVOL);
-    for (int i = 0; i <= 10; i++) {                  /* 100 % = full level (music.c) */
+    for (int i = 0; i <= 20; i++) {
         wchar_t v[16]; wsprintfW(v, i ? L"%d%%" : TR(L"Spenta", L"Off"), i * 10);
         SendMessageW(L.musVol, CB_ADDSTRING, 0, (LPARAM)v);
     }
