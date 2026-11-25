@@ -411,6 +411,8 @@ static DWORD WINAPI MusLoadSongs(LPVOID unused) {
         if (!pcm[fi] || _strnicmp(files[fi], "brano_", 6)) continue;
         lstrcpynA(nm, files[fi] + 6, sizeof nm);
         char* dot = strrchr(nm, '.'); if (dot) *dot = 0;
+        /* folders extracted before 2026-11-26 call the Capricciosa soundtrack "gara_margherita" */
+        if (!lstrcmpiA(nm, "gara_margherita")) lstrcpyA(nm, "gara_capricciosa");
         wsprintfA(path, "%s\\sostituzioni\\%s.wav", g_musDir, nm);
         if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
             wsprintfA(path, "%s\\sostituzioni\\brano_%s.wav", g_musDir, nm);

@@ -63,8 +63,8 @@ Finché il gioco segue la sequenza del brano, il file viene suonato di seguito, 
 
    | File | Brano |
    |---|---|
-   | `gara_diavola.wav` | gare di **Diavola e Capricciosa** ("I'm the Pizza Man": il gioco usa lo stesso brano per tutte e due) |
-   | `gara_margherita.wav` | gara di **Margherita** |
+   | `gara_diavola.wav` | gare di **Margherita e Diavola** ("I'm the Pizza Man": il gioco usa lo stesso brano per tutte e due) |
+   | `gara_capricciosa.wav` | gara di **Capricciosa** |
    | `menu.wav`, `selezione.wav`, `titoli.wav`, `finale.wav`, `breve.wav` | gli altri brani |
 
 3. Avvia il gioco. Il DLL confronta la registrazione con il brano estratto dal gioco: trova dove inizia, misura la sua velocità e dove cade ogni pezzo, la porta allo stesso volume degli altri suoni e la suona al posto dell'originale. Silenzi all'inizio o alla fine e piccole differenze di velocità non sono un problema.
@@ -181,8 +181,8 @@ While the game follows the soundtrack's sequence, the file plays straight throug
 
    | File | Soundtrack |
    |---|---|
-   | `gara_diavola.wav` | **Diavola and Capricciosa** races ("I'm the Pizza Man": the game uses the same soundtrack for both) |
-   | `gara_margherita.wav` | **Margherita** race |
+   | `gara_diavola.wav` | **Margherita and Diavola** races ("I'm the Pizza Man": the game uses the same soundtrack for both) |
+   | `gara_capricciosa.wav` | **Capricciosa** race |
    | `menu.wav`, `selezione.wav`, `titoli.wav`, `finale.wav`, `breve.wav` | the other soundtracks |
 
 3. Start the game. The DLL compares the recording with the soundtrack extracted from the game: it finds where it starts, measures its speed and where every piece falls, brings it to the same loudness as the other sounds and plays it instead of the original. Silence at the start or end and small speed differences are not a problem.
