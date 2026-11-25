@@ -373,7 +373,12 @@ __asm__(
     ".globl _CullStub\n"
     "_CullStub:\n"
     "    pushfl\n"                     /* the code after us branches on flags set before */
+    "    pushal\n"
+    "    call _CullSeen\n"
+    "    popal\n"
+    "    fsts _g_cr\n"                 /* r (for DropRiskyPolys) */
     "    flds 0x490028\n"              /* z (st1 = r) */
+    "    fsts _g_cz\n"
     "    fldz\n"
     "    fcomip %st(1), %st\n"         /* 0 < z ? (centre in front of the camera) */
     "    fadd %st(1), %st\n"           /* z + r (flags kept) */
@@ -632,14 +637,198 @@ static void DropBrokenPolys(void) {
     }
 }
 
+/*
+ * Broken polygons of objects that only the widened view lets in (e.g. a
+ * building's grey blocks flashing over the hedges on the medium circuit). When
+ * the camera is inside a huge object's bounding sphere, the DSP builds some of its
+ * polygons from vertices that are too near or behind the camera, which it cannot
+ * project: they come out with impossible corners. The arcade view never accepted
+ * such objects (they are off to the side), so it never showed this.
+ * When the DSP accepts an object (0x40874F) we note whether the camera is inside
+ * its bounding sphere (z <= r) and where its polygons start in the list. Before the frame is
+ * drawn, only THEIR polygons with an impossible corner (depth <= 0 at a vertex, a
+ * corner at the exact centre, or texels > 512 apart) are emptied. Walls and
+ * everything else stay as they are.
+ */
+#define RISKY_MAX 256
+float g_cz, g_cr;                          /* z and radius of the object being tested (CullStub) */
+static unsigned g_riskStart[RISKY_MAX], g_riskEnd[RISKY_MAX], g_riskN;
+static int g_riskOpen;
+unsigned g_acceptRet = 0x0040875B;
+static unsigned g_riskyDropped;            /* test counter */
+
+void __cdecl CullSeen(void) {             /* a new object is being tested: the previous one ended */
+    if (g_riskOpen) { g_riskEnd[g_riskN - 1] = *POLY_COUNT; g_riskOpen = 0; }
+}
+
+void __cdecl ObjectAccepted(void) {
+    unsigned at = *POLY_COUNT;
+    if (g_riskOpen) { g_riskEnd[g_riskN - 1] = at; g_riskOpen = 0; }   /* the previous risky object ends here */
+    if (g_cz <= g_cr && g_riskN < RISKY_MAX) {               /* the camera is inside its bounding sphere */
+        g_riskStart[g_riskN] = at; g_riskEnd[g_riskN] = 0xFFFFFFFF; g_riskN++; g_riskOpen = 1;
+    }
+}
+
+void AcceptStub(void);
+__asm__(
+    ".globl _AcceptStub\n"
+    "_AcceptStub:\n"                       /* replaces: mov eax,[0x95f1704] ; test eax,eax ; mov [0x490038],eax */
+    "    pushal\n"
+    "    call _ObjectAccepted\n"
+    "    popal\n"
+    "    movl 0x95f1704, %eax\n"
+    "    testl %eax, %eax\n"
+    "    movl %eax, 0x490038\n"
+    "    jmp *_g_acceptRet\n"
+);
+
+static void InstallRiskyObjects(void) {
+    static const unsigned char e[12] = { 0xa1,0x04,0x17,0x5f,0x09, 0x85,0xc0, 0xa3,0x38,0x00,0x49,0x00 };
+    unsigned char* p = (unsigned char*)0x0040874F;
+    if (memcmp(p, e, 12)) return;                             /* different exe: leave it alone */
+    DWORD old;
+    VirtualProtect(p, 12, PAGE_EXECUTE_READWRITE, &old);
+    p[0] = 0xE9; *(int*)(p + 1) = (int)((unsigned char*)AcceptStub - (p + 5)); memset(p + 5, 0x90, 7);
+    VirtualProtect(p, 12, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 12);
+}
+
+static void DropRiskyPolys(void) {
+    unsigned n = *POLY_COUNT, i = 0, r = 0;
+    unsigned* L = POLY_LIST; const float* F = (const float*)L;
+    unsigned nr = g_riskN;
+    g_riskN = 0; g_riskOpen = 0;                              /* next frame starts afresh */
+    if (!nr || n < 15 || n > POLY_CAP) return;
+    while (i + 13 < n) {
+        unsigned j = i + 13, zeros = 0; int bad = 0, x0 = 99999, x1 = -99999, y0 = 99999, y1 = -99999;
+        float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
+        for (;;) {
+            if (j >= n) return;
+            unsigned w = L[j]; j += 2;
+            int x = (short)(w >> 16), y = (int)((w & 0x3fff) << 18) >> 18;
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            if ((w & 0xFFFF3FFF) == 0) zeros++;
+            float ooz = F[i + 3] * y + F[i + 4] * x + F[i + 8];
+            if (ooz <= 0.0f) bad = 1;
+            else {
+                float u = (F[i + 5] * y + F[i + 6] * x + F[i + 9]) / ooz, v = (F[i + 1] * y + F[i + 2] * x + F[i + 7]) / ooz;
+                if (u < umin) umin = u; if (u > umax) umax = u; if (v < vmin) vmin = v; if (v > vmax) vmax = v;
+            }
+            if (((w >> 1) ^ w) & 0x4000) break;
+        }
+        while (r < nr && i >= g_riskEnd[r]) r++;
+        /* - every corner behind the camera: it cannot be on screen;
+           - some corners behind, or texels absurdly far apart: only when the polygon has
+             become huge (> 300 units), as the broken ones do; a near polygon that is
+             merely long (a stretch of road under the camera) stays.
+           (Tiny far polygons get such values from rounding alone and are left alone.) */
+        int allBehind = umax < umin, huge = x1 - x0 > 300 || y1 - y0 > 300;
+        if (r < nr && i >= g_riskStart[r] && F[i] > 0.0f
+            && ((allBehind && (x1 - x0 > 24 || y1 - y0 > 24))
+                || (huge && (bad || umax - umin > 512.0f || vmax - vmin > 512.0f)))) {
+            static HANDLE lf = (HANDLE)-2;                      /* test: RB_RISKLOG=<file> */
+            if (lf == (HANDLE)-2) { char p[MAX_PATH]; lf = NULL; if (GetEnvironmentVariableA("RB_RISKLOG", p, sizeof p)) lf = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (lf == INVALID_HANDLE_VALUE) lf = NULL; }
+            if (lf) {
+                char line[400]; int o = wsprintfA(line, "tex %07x bad %d zeros %u span %d :", L[i + 11] & 0x1ffffff, bad, zeros,
+                                                  (int)(umax - umin > vmax - vmin ? umax - umin : vmax - vmin));
+                for (unsigned k = i + 13; k < j && o < 360; k += 2) o += wsprintfA(line + o, " %d,%d", (short)(L[k] >> 16), (int)((L[k] & 0x3fff) << 18) >> 18);
+                line[o++] = '\r'; line[o++] = '\n'; DWORD w2; WriteFile(lf, line, o, &w2, NULL);
+            }
+            for (unsigned k = i + 13; k < j; k += 2) L[k] &= 0x0000C000;   /* all vertices -> (0,0): draws nothing */
+            g_riskyDropped++;
+        }
+        i = j;
+    }
+}
+
 static void SxTick(void);
 static void SxCapture(const unsigned char* src, DWORD bytes);
 static int g_sxFast;                     /* extraction: run the sound CPU as fast as possible */
 static int g_sxAuto;
 
+/* test: RB_POLYLOG=<file> writes every suspicious polygon (vertex at the centre,
+   impossible depth, texels far apart) with the frame number */
+static void PolyLog(void) {
+    static HANDLE f = (HANDLE)-2; static unsigned frame;
+    if (f == (HANDLE)-2) {
+        char p[MAX_PATH]; f = NULL;
+        if (GetEnvironmentVariableA("RB_POLYLOG", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f == INVALID_HANDLE_VALUE) f = NULL;
+    }
+    if (!f) return;
+    frame++;
+    unsigned n = *POLY_COUNT, i = 0, idx = 0; unsigned* L = POLY_LIST; const float* F = (const float*)L;
+    if (n < 15 || n > POLY_CAP) return;
+    while (i + 13 < n) {
+        unsigned j = i + 13, zeros = 0, nv = 0; int bad = 0, vx[16], vy[16];
+        float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
+        for (;;) {
+            if (j >= n) return;
+            unsigned w = L[j]; j += 2;
+            int x = (short)(w >> 16), y = (int)((w & 0x3fff) << 18) >> 18;
+            if (nv < 16) { vx[nv] = x; vy[nv] = y; } nv++;
+            if ((w & 0xFFFF3FFF) == 0) zeros++;
+            float ooz = F[i + 3] * y + F[i + 4] * x + F[i + 8];
+            if (ooz <= 0.0f) bad = 1;
+            else {
+                float u = (F[i + 5] * y + F[i + 6] * x + F[i + 9]) / ooz, v = (F[i + 1] * y + F[i + 2] * x + F[i + 7]) / ooz;
+                if (u < umin) umin = u; if (u > umax) umax = u; if (v < vmin) vmin = v; if (v > vmax) vmax = v;
+            }
+            if (((w >> 1) ^ w) & 0x4000) break;
+        }
+        int span = (int)(umax - umin > vmax - vmin ? umax - umin : vmax - vmin);
+        if (!(frame % 300) && !idx) { char line[96]; DWORD w2; int o2 = wsprintfA(line, "f%u risky polygons emptied so far: %u\r\n", frame, g_riskyDropped); WriteFile(f, line, o2, &w2, NULL); }
+        if (F[i] > 0.0f && (zeros || bad || span > 512)) {
+            char line[512]; int o = wsprintfA(line, "f%u p%u tex %07x z0 %d zeros %u bad %d span %d :", frame, idx, L[i + 11] & 0x1ffffff,
+                                              (int)F[i], zeros, bad, span);
+            for (unsigned k = 0; k < nv && k < 16; k++) o += wsprintfA(line + o, " %d,%d", vx[k], vy[k]);
+            line[o++] = '\r'; line[o++] = '\n';
+            DWORD w2; WriteFile(f, line, o, &w2, NULL);
+        }
+        i = j; idx++;
+    }
+}
+
+/* test: RB_POLYDUMP=<file>: whole records (header + vertex words) of polygons with
+   a vertex where the 1/z plane is <= 0, plus the projection constants */
+static void PolyDump(void) {
+    static HANDLE f = (HANDLE)-2; static unsigned frame, written;
+    if (f == (HANDLE)-2) {
+        char p[MAX_PATH]; f = NULL;
+        if (GetEnvironmentVariableA("RB_POLYDUMP", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f == INVALID_HANDLE_VALUE) f = NULL;
+    }
+    if (!f || written > 20000) return;
+    frame++;
+    unsigned n = *POLY_COUNT, i = 0; unsigned* L = POLY_LIST; const float* F = (const float*)L;
+    if (n < 15 || n > POLY_CAP) return;
+    while (i + 13 < n) {
+        unsigned j = i + 13; int bad = 0;
+        for (;;) {
+            if (j >= n) return;
+            unsigned w = L[j]; j += 2;
+            int x = (short)(w >> 16), y = (int)((w & 0x3fff) << 18) >> 18;
+            if (F[i + 3] * y + F[i + 4] * x + F[i + 8] <= 0.0f) bad = 1;
+            if (((w >> 1) ^ w) & 0x4000) break;
+        }
+        if (bad && F[i] > 0.0f) {
+            DWORD rec[3 + 96], k = 0, wr;
+            rec[k++] = frame; rec[k++] = j - i;
+            float c[2] = { *(float*)0x024D21C4u, *(float*)0x024D21C8u }; memcpy(rec + k, c, 4); k++;
+            for (unsigned q = i; q < j && k < 3 + 96; q++) rec[k++] = L[q];
+            DWORD hdr = k; WriteFile(f, &hdr, 4, &wr, NULL); WriteFile(f, rec, k * 4, &wr, NULL);
+            written++;
+        }
+        i = j;
+    }
+}
+
 static void __cdecl RenderWrapper(void) {
     SxTick();
+    DropRiskyPolys();
     DropBrokenPolys();
+    PolyDump();
+    PolyLog();
     ExtendSky();
     ((void (__cdecl*)(void))RENDER_FUNC)();
     int n = g_bandN;
@@ -1359,6 +1548,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
 #endif
         InstallCullHook();
         InstallDrawDistHook();
+        InstallRiskyObjects();
 #ifdef LIVE_PATCH
         CreateThread(NULL, 0, DepthToggleThread, NULL, 0, NULL);
 #else
