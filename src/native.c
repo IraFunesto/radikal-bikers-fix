@@ -559,11 +559,11 @@ static int NatTrackCorner(const float* F, unsigned base, unsigned pal, float x, 
     float xs[2] = { x, x + (x >= 0 ? 1.0f : -1.0f) }, ys[2] = { y, y + (y >= 0 ? 1.0f : -1.0f) };
     float ulo = 1e30f, uhi = -1e30f, vlo = 1e30f, vhi = -1e30f;
     for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) {
-        if (F[3] * ys[b] + F[4] * xs[a] + F[8] <= 0) return 0;
+        if (F[3] * ys[b] + F[4] * xs[a] + F[8] <= 0) return -1;
         float v, u = NatU(F, xs[a], ys[b], &v);
         if (u < ulo) ulo = u; if (u > uhi) uhi = u; if (v < vlo) vlo = v; if (v > vhi) vhi = v;
     }
-    if (uhi - ulo > 16 || vhi - vlo > 16) return 0;                 /* texture squeezed: no use */
+    if (uhi - ulo > 16 || vhi - vlo > 16) return -1;                /* texture squeezed: this polygon cannot tell (abstains) */
     float v, u = NatU(F, x, y, &v);
     int bu = (int)floorf(u * 0.25f), bv = (int)floorf(v * 0.25f);
     NatTrack* hit = NULL, *freeSlot = NULL;
@@ -611,7 +611,9 @@ static void NatCornersCollect(const unsigned* L, unsigned n) {
                 int q = NatCornerSlot((x & 0xFFFF) << 16 | (y & 0xFFFF));
                 if (q >= 0) {
                     float px, py;
-                    if (NatTrackCorner(F + i, L[i + 11] & 0x1ffffff, L[i + 10] & 0x7f, (float)x, (float)y, &px, &py)) {
+                    int r = NatTrackCorner(F + i, L[i + 11] & 0x1ffffff, L[i + 10] & 0x7f, (float)x, (float)y, &px, &py);
+                    if (r < 0) ;                                  /* (seen edge-on: follows the others) */
+                    else if (r) {
                         g_natCorner[q].sx += px; g_natCorner[q].sy += py; g_natCorner[q].n++;
                         if (px < g_natCorner[q].x0) g_natCorner[q].x0 = px; if (px > g_natCorner[q].x1) g_natCorner[q].x1 = px;
                         if (py < g_natCorner[q].y0) g_natCorner[q].y0 = py; if (py > g_natCorner[q].y1) g_natCorner[q].y1 = py;
