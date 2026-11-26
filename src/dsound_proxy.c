@@ -912,6 +912,9 @@ static void __cdecl RenderWrapper(void) {
     PolyLog();
     ExtendSky();
     if (g_texRepN) TexPending();
+    TexPalWatch();
+    TexMapTick();
+    TexExtractTick();
     ((void (__cdecl*)(void))RENDER_FUNC)();
     int n = g_bandN;
     void** dev = *(void***)0x0B5CB814u;

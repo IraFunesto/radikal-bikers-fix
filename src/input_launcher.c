@@ -75,6 +75,7 @@ static struct {
 static char g_ini[MAX_PATH];
 static int g_profile;                       /* 2 = second copy on this PC: own settings */
 static int g_extractNow;                    /* launcher: "extract the music" chosen */
+static int g_texExtractNow;                 /* launcher: "extract the textures" chosen */
 
 static const float kAspect[] = { 0.0f, 4.0f / 3.0f, 16.0f / 10.0f, 16.0f / 9.0f, 64.0f / 27.0f, 32.0f / 9.0f };
 static const wchar_t* kAspectNameIt[] = { L"Automatico (come lo schermo)", L"4:3 (originale)", L"16:10", L"16:9",
@@ -527,7 +528,7 @@ static void PadName(int c, wchar_t* out, int n) {
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
        ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG, ID_EXTRACT,
-       ID_KEY0 = 200, ID_PAD0 = 300 };
+       ID_TEXEXTRACT, ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
     HWND wnd, res, full, win, steer, dz, padname, hint, keyBtn[NACT], padBtn[NACT];
@@ -953,6 +954,23 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             g_extractNow = 1;
             L.result = 1; DestroyWindow(h); return 0;
         }
+        if (id == ID_TEXEXTRACT) {
+            if (L.capture) return 0;
+            if (MessageBoxW(h, TR(L"Il gioco parte in una finestra ed estrae le texture nella cartella \"texture\\estratte\" "
+                                  L"(ci vuole meno di un minuto), poi si chiude. Non serve giocare.\n\n"
+                                  L"Ogni immagine e' una porzione di 256 x 256 della memoria texture del gioco. "
+                                  L"Ingrandiscile o ritoccale senza cambiare il nome e mettile in \"texture\\sostituzioni\".\n\n"
+                                  L"Continuare?",
+                                  L"The game starts in a window and extracts the textures into the \"textures\\dump\" folder "
+                                  L"(it takes less than a minute), then closes. No need to play.\n\n"
+                                  L"Each picture is a 256 x 256 part of the game's texture memory. "
+                                  L"Enlarge or retouch them without renaming them and put them in \"textures\\replacements\".\n\n"
+                                  L"Continue?"),
+                            TR(L"Estrai texture", L"Extract textures"), MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+            LReadControls();
+            g_texExtractNow = 1;
+            L.result = 1; DestroyWindow(h); return 0;
+        }
         if (id == ID_LANG && HIWORD(w) == CBN_SELCHANGE) {
             if (L.capture) LEndCapture();
             LReadControls();
@@ -1027,7 +1045,7 @@ static int RunLauncher(void) {
     float k = dpi / 96.0f;
 #define S(v) ((int)((v) * k + 0.5f))
     const int LK = 118;                     /* height of the link group */
-    const int V = 98;                       /* extra height of the video group (+ music volume row) */
+    const int V = 128;                      /* extra height of the video group (+ music and texture rows) */
     int W = S(560), rowH = S(30), top = S(204 + LK + V), H = top + NACT * rowH + S(118);
     RECT r = { 0, 0, W, H };
     DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -1070,6 +1088,19 @@ static int RunLauncher(void) {
                               : TR(L"Estrai la musica dal gioco...", L"Extract the music from the game..."),
               BS_PUSHBUTTON | WS_TABSTOP, S(250), S(149), S(210), S(26), ID_EXTRACT);
         if (!have) LMake(L"STATIC", TR(L"(non ancora fatto)", L"(not done yet)"), 0, S(466), S(154), S(80), S(20), 0);
+        /* textures: extracted already when either folder has pictures */
+        int haveTex = 0;
+        static const char* const kTex[2] = { "texture\\estratte\\*.png", "textures\\dump\\*.png" };
+        for (int v = 0; v < 2 && !haveTex; v++) {
+            char f[MAX_PATH]; WIN32_FIND_DATAA fd; HANDLE fh;
+            wsprintfA(f, "%s%s", md, kTex[v]);
+            if ((fh = FindFirstFileA(f, &fd)) != INVALID_HANDLE_VALUE) { haveTex = 1; FindClose(fh); }
+        }
+        LMake(L"STATIC", TR(L"Texture HD:", L"HD textures:"), 0, S(26), S(184), S(92), S(20), 0);
+        LMake(L"BUTTON", haveTex ? TR(L"Estrai di nuovo le texture...", L"Extract the textures again...")
+                                 : TR(L"Estrai le texture dal gioco...", L"Extract the textures from the game..."),
+              BS_PUSHBUTTON | WS_TABSTOP, S(250), S(179), S(210), S(26), ID_TEXEXTRACT);
+        if (!haveTex) LMake(L"STATIC", TR(L"(non ancora fatto)", L"(not done yet)"), 0, S(466), S(184), S(80), S(20), 0);
     }
 
     t = LMake(L"BUTTON", TR(L"Collegamento tra due cabinati (gioco in rete)", L"Link between two cabinets (two-player)"), BS_GROUPBOX, S(12), S(100 + V), S(536), S(LK - 8), 0);
@@ -1198,12 +1229,26 @@ static INT_PTR WINAPI HookDialogBoxParamA(HINSTANCE inst, LPCSTR tmpl, HWND pare
         LBuildResolutions();
         play = 1;
         if (GetEnvironmentVariableA("RB_EXTRACTMUSIC", env, sizeof(env))) g_extractNow = 1;   /* test: as the launcher button */
+        if (GetEnvironmentVariableA("RB_EXTRACTTEX", env, sizeof(env))) g_texExtractNow = 1;
     } else {
         do play = RunLauncher(); while (play == 3);        /* 3: language changed, build it again */
         play = play == 1;
     }
     if (!play) return 2;                    /* IDCANCEL: the game quits */
     CfgSave();
+    if (g_texExtractNow) {                  /* this run only: small window, no link, texture extraction */
+        int ow = g_cfg.width, oh = g_cfg.height, owin = g_cfg.windowed, od = g_cfg.disp, oa = g_cfg.aspect;
+        g_cfg.width = 640; g_cfg.height = 480; g_cfg.windowed = 1; g_cfg.disp = 1; g_cfg.aspect = 0;
+        ApplySettings();
+        g_cfg.width = ow; g_cfg.height = oh; g_cfg.windowed = owin; g_cfg.disp = od; g_cfg.aspect = oa;
+        if (!TexStartExtract()) {
+            MessageBoxW(NULL, TR(L"Impossibile estrarre le texture: controlla di poter scrivere nella cartella del gioco.",
+                                 L"Cannot extract the textures: check that the game folder is writable."),
+                        L"Radikal Bikers", MB_OK | MB_ICONWARNING);
+            return 2;
+        }
+        return 1;
+    }
     if (g_extractNow) {                     /* this run only: small window, no link, extraction */
         int ow = g_cfg.width, oh = g_cfg.height, owin = g_cfg.windowed, od = g_cfg.disp, oa = g_cfg.aspect;
         g_cfg.width = 640; g_cfg.height = 480; g_cfg.windowed = 1; g_cfg.disp = 1; g_cfg.aspect = 0;

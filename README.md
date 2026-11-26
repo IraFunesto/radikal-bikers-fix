@@ -31,7 +31,7 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - Audio continuo: niente interruzioni quando il gioco ha piccoli rallentamenti.
 - Musica esterna: la musica viene suonata dal DLL da file WAV invece che dal processore sonoro emulato, senza scatti tra un pezzo e l'altro. Ogni colonna sonora può essere un unico file e può essere sostituita con una registrazione migliore.
 - Volume della musica regolabile dal launcher.
-- Texture in alta risoluzione: il DLL salva le texture del gioco e usa al loro posto quelle rifatte o ingrandite che metti in una cartella.
+- Texture in alta risoluzione: il DLL estrae le texture del gioco (senza bisogno di giocare) e usa al loro posto quelle rifatte o ingrandite che metti in una cartella.
 
 ### Requisiti
 
@@ -79,8 +79,8 @@ Le registrazioni MP3 o M4A vanno prima convertite in WAV o FLAC (per esempio con
 
 Le texture del gioco si possono sostituire con versioni rifatte o ingrandite (per esempio con un programma di upscaling).
 
-1. In `radikalb_fix.ini` metti `Dump=1` nella sezione `[Textures]` e gioca: ogni texture che appare a schermo viene salvata in `texture\estratte` (`textures\dump` con il launcher in inglese). Gioca tutte le piste e i menu che vuoi coprire, poi rimetti `Dump=0`.
-2. I file sono tessere PNG di 256 × 256 pixel, con un nome come `0123456789ABCDEF.png`. Una tessera contiene più texture vicine e viene salvata una volta per ogni tavolozza di colori con cui il gioco la usa: le parti che non usano quella tavolozza hanno colori senza senso, ed è normale.
+1. Nel launcher premi **Estrai le texture dal gioco...**: il gioco parte in una finestra, salva tutte le texture in `texture\estratte` (`textures\dump` con il launcher in inglese) e si chiude. Non serve giocare.
+2. I file sono porzioni PNG di 256 × 256 pixel della memoria texture del gioco, con un nome come `0123456789ABCDEF.png`; ogni parte ha i colori con cui il gioco la disegna. Molte texture il gioco le disegna anche con altre tavolozze (la stessa immagine più chiara o più scura, o con altri colori): queste varianti il DLL le ricava da sola dall'immagine ingrandita. Per ritoccare a mano una variante, aggiungi un file con `_pNNN` prima di `.png` (NNN = numero della tavolozza). Lascia nella cartella il file `palettes.bin` creato dall'estrazione: serve a calcolare le varianti.
 3. Ingrandisci o ritocca le tessere che vuoi **senza cambiare il nome**, in PNG quadrato multiplo di 256 (512 × 512 per 2×, 1024 × 1024 per 4×), e mettile in `texture\sostituzioni` (o `textures\replacements`). La trasparenza viene dal canale alfa: opaco da 128 in su.
 4. Avvia il gioco: le tessere presenti vengono usate al posto delle originali. Quelle che mancano restano originali.
 
@@ -103,9 +103,9 @@ Il gioco è un programma a 32 bit, quindi le texture vengono usate al massimo a 
 | `[Audio]` | `ExternalMusic=1` | musica dalla cartella `musica` (0 = musica originale) |
 | `[Audio]` | `WholeTracks=1` | usa le colonne sonore intere `brano_*.wav` (0 = solo i frammenti) |
 | `[Audio]` | `MusicVolume=100` | volume della musica in percento, da 0 a 200 |
-| `[Textures]` | `Dump=0` | 1 = salva le texture in `texture\estratte` mentre giochi |
 | `[Textures]` | `Replace=1` | usa le texture di `texture\sostituzioni` (0 = solo le originali) |
 | `[Textures]` | `MaxScale=2` | ingrandimento delle texture sostituite: 1 o 2 |
+| `[Textures]` | `MapLog=0` | 1 = annota in `texture_map.bin` quali colori usa ogni texture, per completare l'estrazione |
 | `[Link]` | `Id` | 0 = spento, 1 o 2 = numero di questo cabinato |
 | `[Link]` | `Mode` | `udp` (altro PC) oppure `local` (altra copia sullo stesso PC) |
 | `[Link]` | `Port`, `Peer` | porta UDP e indirizzo dell'altro PC |
@@ -164,7 +164,7 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - Continuous audio: no dropouts when the game hitches briefly.
 - External music: the DLL plays the music from WAV files instead of the emulated sound CPU, with no stutter between pieces. Each soundtrack can be a single file and can be replaced with a better recording.
 - Music volume adjustable from the launcher.
-- High-resolution textures: the DLL saves the game's textures and uses remade or enlarged ones you put in a folder instead.
+- High-resolution textures: the DLL extracts the game's textures (no need to play) and uses remade or enlarged ones you put in a folder instead.
 
 ### Requirements
 
@@ -212,8 +212,8 @@ MP3 or M4A recordings must be converted to WAV or FLAC first (for example with A
 
 The game's textures can be replaced with remade or enlarged versions (for example with an upscaling program).
 
-1. In `radikalb_fix.ini` set `Dump=1` in the `[Textures]` section and play: every texture that appears on screen is saved to `textures\dump` (`texture\estratte` with the launcher in Italian). Play every track and menu you want to cover, then set `Dump=0` again.
-2. The files are PNG tiles of 256 × 256 pixels, named like `0123456789ABCDEF.png`. A tile holds several neighbouring textures and is saved once for each colour palette the game uses it with: the parts that do not use that palette have meaningless colours, and that is expected.
+1. In the launcher press **Extract the textures from the game...**: the game starts in a window, saves every texture to `textures\dump` (`texture\estratte` with the launcher in Italian) and closes. No need to play.
+2. The files are 256 × 256 PNG parts of the game's texture memory, named like `0123456789ABCDEF.png`; each part has the colours the game draws it with. The game also draws many textures with other palettes (the same picture lighter, darker or in other colours): the DLL makes these variants from the enlarged picture by itself. To retouch a variant by hand, add a file with `_pNNN` before `.png` (NNN = palette number). Leave the `palettes.bin` file made by the extraction in the folder: it is used to compute the variants.
 3. Enlarge or retouch the tiles you want **without renaming them**, as square PNGs that are a multiple of 256 (512 × 512 for 2×, 1024 × 1024 for 4×), and put them in `textures\replacements` (or `texture\sostituzioni`). Transparency comes from the alpha channel: opaque from 128 up.
 4. Start the game: the tiles that are there are used instead of the original ones. Missing ones stay original.
 
@@ -236,9 +236,9 @@ The game is a 32-bit program, so textures are used at 2× at most (4× pictures 
 | `[Audio]` | `ExternalMusic=1` | music from the `musica` folder (0 = original music) |
 | `[Audio]` | `WholeTracks=1` | use the whole soundtracks `brano_*.wav` (0 = pieces only) |
 | `[Audio]` | `MusicVolume=100` | music volume in percent, 0 to 200 |
-| `[Textures]` | `Dump=0` | 1 = save the textures to `textures\dump` while playing |
 | `[Textures]` | `Replace=1` | use the textures in `textures\replacements` (0 = originals only) |
 | `[Textures]` | `MaxScale=2` | size of the replaced textures: 1 or 2 |
+| `[Textures]` | `MapLog=0` | 1 = record in `texture_map.bin` which colours each texture uses, to complete the extraction |
 | `[Link]` | `Id` | 0 = off, 1 or 2 = this cabinet's number |
 | `[Link]` | `Mode` | `udp` (other PC) or `local` (other copy on the same PC) |
 | `[Link]` | `Port`, `Peer` | UDP port and address of the other PC |
