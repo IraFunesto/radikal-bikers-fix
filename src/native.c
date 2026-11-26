@@ -102,10 +102,12 @@ static const char g_natHlsl[] =
 "    float4 c; float a;\n"
 "    float wu = u - 4096 * floor(u / 4096), wv = v - 8192 * floor(v / 8192);\n"
 "    uint tile = ((uint)wv >> 8) * 16 + ((uint)wu >> 8);\n"
+"    float2 gx = ddx(float2(u, v)) * (32.0 / 34 / 256), gy = ddy(float2(u, v)) * (32.0 / 34 / 256);\n"
 "    if (hdOn != 0 && tiles[tile] != 0) {\n"
 /* the enlarged picture of the tile (its texel centres line up with the original's) */
 /* each slice has a border of 1/34 of its size taken from the neighbouring tiles: no seam at the tile edges */
-"        float4 h = hd.Sample(lin, float3(1.0 / 34 + (wu - (tile & 15) * 256) / 256 * (32.0 / 34), 1.0 / 34 + (wv - (tile >> 4) * 256) / 256 * (32.0 / 34), tile));\n"
+/* (gradients from the continuous coordinates: the jump at the tile edge must not pick the smallest mipmap) */
+"        float4 h = hd.SampleGrad(lin, float3(1.0 / 34 + (wu - (tile & 15) * 256) / 256 * (32.0 / 34), 1.0 / 34 + (wv - (tile >> 4) * 256) / 256 * (32.0 / 34), tile), gx, gy);\n"
 "        a = h.a;\n"
 "        uint sp = prim.Load(int3((uint)wu >> 4, (uint)wv >> 4, 0));\n"
 "        float3 r = lerp(lerp(resid(ix, iy, pal), resid(ix + 1, iy, pal), fx), lerp(resid(ix, iy + 1, pal), resid(ix + 1, iy + 1, pal), fx), fy);\n"

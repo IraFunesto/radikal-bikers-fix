@@ -163,7 +163,7 @@ static void TexChoosePrim(void) {
                 for (int q = 0; q < 2; q++) if (nb[q] >= 0 && score_[nb[q]] <= bestScore * 1.3) { bp = nb[q]; break; }
                 c[nc++] = (unsigned char)bp;
             }
-            int best = g_texPrim[t][b]; long bestCost = -1, cost_[128];
+            int best = g_texPrim[t][b]; long bestCost = -1, cost_[128]; double sd_[128], maxSd = 0;
             for (int ci = 0; ci < nc && nc > 1; ci++) {
                 const unsigned short* P = g_texSnap + c[ci] * 256;
                 long cost = 0;
@@ -191,10 +191,28 @@ static void TexChoosePrim(void) {
                             if (k2 == nC) seenC[nC++] = v;
                         }
                     }
-                    if (nI >= 2 && (nC == 1 || nC * 3 < nI)) cost = 0x0FFFFFFF;
+                    /* changes between neighbours for the contrast of the block: a dim palette
+                       (dark lines on green) is not smoother than the bright one (white on black) */
+                    double s[3] = { 0, 0, 0 }, s2[3] = { 0, 0, 0 }, sd = 0;
+                    for (int y = 0; y < 16; y++) {
+                        const unsigned short* row = TEX_ATLAS + ((ty + by + y) << 12) + tx + bx;
+                        for (int x = 0; x < 16; x++) {
+                            int v = P[row[x] & 0xFF], ch[3] = { (v >> 10) & 31, (v >> 5) & 31, v & 31 };
+                            for (int q = 0; q < 3; q++) { s[q] += ch[q]; s2[q] += ch[q] * ch[q]; }
+                        }
+                    }
+                    for (int q = 0; q < 3; q++) { double m = s[q] / 256, var = s2[q] / 256 - m * m; sd += var > 0 ? sqrt(var) : 0; }
+                    cost = (long)((double)cost * 256 / (sd * 16 + 16));
+                    if (nI >= 2 && (nC == 1 || nC * 3 < nI)) { cost = 0x0FFFFFFF; sd = 0; }
+                    sd_[ci] = sd; if (sd > maxSd) maxSd = sd;
                 }
                 cost_[ci] = cost;
-                if (bestCost < 0 || cost < bestCost) { bestCost = cost; best = c[ci]; }
+            }
+            /* a much dimmer version of the same picture (e.g. dark lines on green instead of
+               white on black) gives the enlarging almost nothing to work with: not that one */
+            for (int ci = 0; ci < nc && nc > 1; ci++) {
+                if (sd_[ci] < maxSd * 0.12) cost_[ci] = 0x0FFFFFFF;
+                if (bestCost < 0 || cost_[ci] < bestCost) { bestCost = cost_[ci]; best = c[ci]; }
             }
             if (nc > 1) {
                 /* keep to the tile's usual palette, else the neighbours' one, unless
