@@ -103,6 +103,7 @@ Il gioco è un programma a 32 bit, quindi le texture vengono usate al massimo a 
 | `[Audio]` | `ExternalMusic=1` | musica dalla cartella `musica` (0 = musica originale) |
 | `[Audio]` | `WholeTracks=1` | usa le colonne sonore intere `brano_*.wav` (0 = solo i frammenti) |
 | `[Audio]` | `MusicVolume=100` | volume della musica in percento, da 0 a 200 |
+| `[Video]` | `Renderer=native` | `native`: renderer Direct3D 11 proprio (più fluido, texture HD sulla scheda video); `original`: quello dell'emulatore |
 | `[Textures]` | `Replace=1` | usa le texture di `texture\sostituzioni` (0 = solo le originali) |
 | `[Textures]` | `MaxScale=2` | ingrandimento delle texture sostituite: 1 o 2 |
 | `[Textures]` | `MapLog=0` | 1 = annota in `texture_map.bin` quali colori usa ogni texture, per completare l'estrazione |
@@ -236,6 +237,7 @@ The game is a 32-bit program, so textures are used at 2× at most (4× pictures 
 | `[Audio]` | `ExternalMusic=1` | music from the `musica` folder (0 = original music) |
 | `[Audio]` | `WholeTracks=1` | use the whole soundtracks `brano_*.wav` (0 = pieces only) |
 | `[Audio]` | `MusicVolume=100` | music volume in percent, 0 to 200 |
+| `[Video]` | `Renderer=native` | `native`: own Direct3D 11 renderer (smoother, HD textures on the GPU); `original`: the emulator's |
 | `[Textures]` | `Replace=1` | use the textures in `textures\replacements` (0 = originals only) |
 | `[Textures]` | `MaxScale=2` | size of the replaced textures: 1 or 2 |
 | `[Textures]` | `MapLog=0` | 1 = record in `texture_map.bin` which colours each texture uses, to complete the extraction |

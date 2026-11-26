@@ -1662,8 +1662,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         InstallCullHook();
         {   char ni[MAX_PATH], *np, v[16]; GetModuleFileNameA(NULL, ni, MAX_PATH);
             np = strrchr(ni, 92); strcpy(np ? np + 1 : ni, "radikalb_fix.ini");
-            GetPrivateProfileStringA("Video", "Renderer", "original", v, sizeof v, ni);
-            g_natOn = !lstrcmpiA(v, "native");
+            GetPrivateProfileStringA("Video", "Renderer", "native", v, sizeof v, ni);
+            g_natOn = lstrcmpiA(v, "original") != 0;           /* native unless asked otherwise (falls back by itself) */
             if (GetEnvironmentVariableA("RB_NATIVE", v, sizeof v)) g_natOn = v[0] == '1'; }
         InstallDrawDistHook();
         InstallRiskyObjects();

@@ -528,12 +528,12 @@ static void PadName(int c, wchar_t* out, int n) {
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
        ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG, ID_EXTRACT,
-       ID_TEXEXTRACT, ID_KEY0 = 200, ID_PAD0 = 300 };
+       ID_TEXEXTRACT, ID_NATIVE, ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
     HWND wnd, res, full, win, steer, dz, padname, hint, keyBtn[NACT], padBtn[NACT];
     HWND lkId, lkMode, lkPeer, lkPort, lkInfo, lkPeerLbl, lkPortLbl;
-    HWND bord, aspect, mon, vinfo, padDev, musVol, lang;
+    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native;
     int nmon; RECT monRc[8]; char monName[8][40];
     HFONT font, bold;
     int result;                 /* 0 running, 1 play, 2 quit, 3 rebuild (language changed) */
@@ -789,6 +789,7 @@ static void LFillControls(void) {
     SendMessageW(L.full, BM_SETCHECK, g_cfg.disp == 0 ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(L.win, BM_SETCHECK, g_cfg.disp == 1 ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(L.bord, BM_SETCHECK, g_cfg.disp == 2 ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(L.native, BM_SETCHECK, g_natOn ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(L.aspect, CB_SETCURSEL, g_cfg.aspect, 0);
     SendMessageW(L.mon, CB_RESETCONTENT, 0, 0);
     for (int i = 0; i < L.nmon; i++) {
@@ -820,6 +821,8 @@ static void LReadControls(void) {
     g_cfg.disp = SendMessageW(L.bord, BM_GETCHECK, 0, 0) == BST_CHECKED ? 2
                : SendMessageW(L.win, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
     g_cfg.windowed = g_cfg.disp != 0;
+    g_natOn = SendMessageW(L.native, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    WritePrivateProfileStringA("Video", "Renderer", g_natOn ? "native" : "original", g_ini);
     int a = (int)SendMessageW(L.aspect, CB_GETCURSEL, 0, 0); g_cfg.aspect = a >= 0 && a < NASPECT ? a : 0;
     int mi = (int)SendMessageW(L.mon, CB_GETCURSEL, 0, 0);
     lstrcpynA(g_cfg.monitor, mi > 0 && mi < L.nmon ? L.monName[mi] : "", sizeof g_cfg.monitor);
@@ -1045,7 +1048,7 @@ static int RunLauncher(void) {
     float k = dpi / 96.0f;
 #define S(v) ((int)((v) * k + 0.5f))
     const int LK = 118;                     /* height of the link group */
-    const int V = 128;                      /* extra height of the video group (+ music and texture rows) */
+    const int V = 158;                      /* extra height of the video group (+ music, texture and renderer rows) */
     int W = S(560), rowH = S(30), top = S(204 + LK + V), H = top + NACT * rowH + S(118);
     RECT r = { 0, 0, W, H };
     DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -1101,6 +1104,9 @@ static int RunLauncher(void) {
                                  : TR(L"Estrai le texture dal gioco...", L"Extract the textures from the game..."),
               BS_PUSHBUTTON | WS_TABSTOP, S(250), S(179), S(210), S(26), ID_TEXEXTRACT);
         if (!haveTex) LMake(L"STATIC", TR(L"(non ancora fatto)", L"(not done yet)"), 0, S(466), S(184), S(80), S(20), 0);
+        L.native = LMake(L"BUTTON", TR(L"Renderer nativo Direct3D 11 (consigliato: pi\x00f9 fluido, texture HD senza cali)",
+                                       L"Native Direct3D 11 renderer (recommended: smoother, HD textures without drops)"),
+                         BS_AUTOCHECKBOX | WS_TABSTOP, S(26), S(212), S(510), S(22), ID_NATIVE);
     }
 
     t = LMake(L"BUTTON", TR(L"Collegamento tra due cabinati (gioco in rete)", L"Link between two cabinets (two-player)"), BS_GROUPBOX, S(12), S(100 + V), S(536), S(LK - 8), 0);
@@ -1183,10 +1189,10 @@ static CWEA_t g_realCWEA;
 /* the game's own window: on the chosen monitor; borderless = covers it */
 static HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD style, int x, int y, int w, int h,
                                        HWND parent, HMENU menu, HINSTANCE inst, LPVOID param) {
-    if (!parent && g_cfg.disp != 0) {
+    if (!parent && (g_cfg.disp != 0 || g_natOn)) {
         RECT m = CfgMonitorRect();
         int mw = m.right - m.left, mh = m.bottom - m.top;
-        if (g_cfg.disp == 2) {
+        if (g_cfg.disp == 2 || (g_cfg.disp == 0 && g_natOn)) {   /* (fullscreen with the native renderer: the picture is stretched to it) */
             style = WS_POPUP | (style & WS_VISIBLE);
             ex &= ~(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME);
             x = m.left; y = m.top; w = mw; h = mh;
@@ -1205,10 +1211,14 @@ static void ApplySettings(void) {
     g_aspect = kAspect[g_cfg.aspect];
     g_musGain = g_cfg.musVol * 410 / 100;          /* external music volume chosen in the launcher (100 % = 1.6x, see MusInit) */
     *G_STEER_MODE = g_cfg.steer ? 1 : 0;
-    *G_WINDOWED = g_cfg.windowed ? 1 : 0;
-    *G_FULLSCREEN = g_cfg.windowed ? 0 : 1;
-    *GAME_WIDTH = g_cfg.width;  *GAME_HEIGHT = g_cfg.height;
-    *G_SEL_W = g_cfg.width;     *G_SEL_H = g_cfg.height;
+    *G_WINDOWED = g_cfg.windowed || g_natOn ? 1 : 0;      /* native renderer: always a window (fullscreen = borderless) */
+    *G_FULLSCREEN = g_cfg.windowed || g_natOn ? 0 : 1;
+    int gw = g_cfg.width, gh = g_cfg.height;
+    if (g_natOn && g_cfg.disp == 0) {                   /* native fullscreen: the monitor's own resolution, nothing stretched */
+        RECT m = CfgMonitorRect(); gw = m.right - m.left; gh = m.bottom - m.top;
+    }
+    *GAME_WIDTH = gw;  *GAME_HEIGHT = gh;
+    *G_SEL_W = gw;     *G_SEL_H = gh;
     if (!g_cfg.windowed) {
         int fmt = 22;
         for (int i = 0; i < L.nres; i++) if (L.resW[i] == g_cfg.width && L.resH[i] == g_cfg.height) fmt = L.resFmt[i];

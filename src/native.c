@@ -109,6 +109,19 @@ static const char g_natHlsl[] =
 "        uint sp = prim.Load(int3((uint)wu >> 4, (uint)wv >> 4, 0));\n"
 "        float3 r = lerp(lerp(resid(ix, iy, pal), resid(ix + 1, iy, pal), fx), lerp(resid(ix, iy + 1, pal), resid(ix + 1, iy + 1, pal), fx), fy);\n"
 "        c = float4(saturate(xfa((pal * 128 + sp) * 3, h.rgb) + r), 1);\n"
+/* kept within the colours of the four original texels around (a little margin): the
+   enlarging leaves halos at the borders between neighbouring textures, and a few
+   coloured specks; the detail it adds stays */
+"        float o00, o10, o01, o11;\n"
+"        float3 t00 = texel(atlas.Load(int3(ix & 4095, iy & 8191, 0)), pal, o00).rgb;\n"
+"        float3 t10 = texel(atlas.Load(int3((ix + 1) & 4095, iy & 8191, 0)), pal, o10).rgb;\n"
+"        float3 t01 = texel(atlas.Load(int3(ix & 4095, (iy + 1) & 8191, 0)), pal, o01).rgb;\n"
+"        float3 t11 = texel(atlas.Load(int3((ix + 1) & 4095, (iy + 1) & 8191, 0)), pal, o11).rgb;\n"
+"        float3 big = float3(9, 9, 9);\n"
+"        float3 mn = min(min(o00 > 0 ? t00 : big, o10 > 0 ? t10 : big), min(o01 > 0 ? t01 : big, o11 > 0 ? t11 : big)) - 0.015;\n"
+"        float3 mx = max(max(o00 > 0 ? t00 : -big, o10 > 0 ? t10 : -big), max(o01 > 0 ? t01 : -big, o11 > 0 ? t11 : -big)) + 0.015;\n"
+"        c.rgb = clamp(c.rgb, mn, mx);\n"
+"        if (o00 + o10 + o01 + o11 <= 0) a = 0;\n"
 "    } else {\n"
 "        float a00, a10, a01, a11;\n"
 "        float4 c00 = texel(atlas.Load(int3(ix & 4095, iy & 8191, 0)), pal, a00);\n"
@@ -284,7 +297,10 @@ static void NatHdInit(void) {
     for (int t = 0; t < 512; t++) if (g_texComp[t].px && g_texComp[t].h == TexKey(g_texTileHash[t], TEX_COMPOSITE)) { k = g_texComp[t].k; break; }
     { char m[96]; int nc = 0; for (int t = 0; t < 512; t++) nc += g_texComp[t].px != NULL; wsprintfA(m, "pictures %d, scale %d, started %d total %d done %d boot %d", nc, k, (int)g_texCompStarted, (int)g_texCompTotal, (int)g_texCompDone, (int)g_texCompBootDone); NatLog(m); }
     if (!k) return;
-    D3D11_TEXTURE2D_DESC td = { (UINT)(256 * k), (UINT)(256 * k), 1, 512, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    /* with smaller versions for the distance (mipmaps): no shimmering far away */
+    UINT mips = 1; while ((256u * k) >> mips) mips++;
+    D3D11_TEXTURE2D_DESC td = { (UINT)(256 * k), (UINT)(256 * k), mips, 512, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT,
+                                D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, D3D11_RESOURCE_MISC_GENERATE_MIPS };
     if (FAILED(ID3D11Device_CreateTexture2D(g_natDev, &td, NULL, &g_natHd))) { NatLog("no memory for the enlarged textures"); return; }
     ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_natHd, NULL, &g_natHdSrv);
     static unsigned has[512];
@@ -292,11 +308,12 @@ static void NatHdInit(void) {
         TexImg* c = &g_texComp[t];
         if (!c->px) continue;
         if (c->k == k && c->h == TexKey(g_texTileHash[t], TEX_COMPOSITE)) {
-            ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natHd, (UINT)t, NULL, c->px, 256 * k * 4, 0);
+            ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natHd, (UINT)t * mips, NULL, c->px, 256 * k * 4, 0);
             has[t] = 1;
         }
         free(c->px); c->px = NULL;                       /* on the GPU now */
     }
+    ID3D11DeviceContext_GenerateMips(g_natCtx, g_natHdSrv);
     D3D11_BUFFER_DESC bd = { 512 * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4 };
     D3D11_SUBRESOURCE_DATA sd0 = { has, 0, 0 };
     ID3D11Device_CreateBuffer(g_natDev, &bd, &sd0, &g_natTiles);
@@ -325,7 +342,7 @@ static void NatHdInit(void) {
         for (int x = 0; x < 4096; x++) g_natIdxW[prim[y >> 4][x >> 4]][row[x] & 0xFF] += 1;
     }
     D3D11_SAMPLER_DESC smp; memset(&smp, 0, sizeof smp);
-    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; smp.MaxLOD = D3D11_FLOAT32_MAX;
+    smp.Filter = D3D11_FILTER_ANISOTROPIC; smp.MaxAnisotropy = 8; smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; smp.MaxLOD = D3D11_FLOAT32_MAX;
     ID3D11Device_CreateSamplerState(g_natDev, &smp, &g_natLinear);
     g_natHdOn = 1; g_natHdK = k;
     char m[96]; wsprintfA(m, "enlarged textures on the GPU: %dx, %d ms", k, (int)(GetTickCount() - t0)); NatLog(m);
