@@ -56,9 +56,13 @@ static unsigned long long g_natXfHash[128];             /* palette contents the 
 static float g_natIdxW[128][256];                       /* how often each colour index is used with each painted palette */
 static int g_natFailed;
 /* test keys (while playing): F9 polygon growth, F10 index-mix pictures, F11 edge-on strips, F8 exact corners; each press toggles */
-static int g_natKeys;
+static int g_natKeys = 1;                       /* (polygon growth off by default) */
+static int g_natTestKeys;                       /* [Debug] TestKeys=1 */
+/* [Video] options (launcher): antialiasing samples, vsync, refresh rate (0 = the desktop's) */
+static int g_natMsaa, g_natVsync = 1, g_natHz;
 static void NatLog(const char* m);
 static void NatKeys(void) {
+    if (!g_natTestKeys) return;
     static SHORT prev[4]; static const int vk[4] = { VK_F9, VK_F10, VK_F11, VK_F8 };
     static int init; if (!init) { char e[16]; init = 1; if (GetEnvironmentVariableA("RB_KEYS", e, sizeof e)) g_natKeys = atoi(e); }
     for (int q = 0; q < 4; q++) {
@@ -198,7 +202,12 @@ static LRESULT CALLBACK NatWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
+static ID3D11Texture2D* g_natMsTex; static ID3D11RenderTargetView* g_natMsRtv; static ID3D11Texture2D* g_natBack;
+static int g_natSamples = 1;
 static int NatTargets(void) {
+    if (g_natMsRtv) { ID3D11RenderTargetView_Release(g_natMsRtv); g_natMsRtv = NULL; }
+    if (g_natMsTex) { ID3D11Texture2D_Release(g_natMsTex); g_natMsTex = NULL; }
+    if (g_natBack) { ID3D11Texture2D_Release(g_natBack); g_natBack = NULL; }
     if (g_natRtv) { ID3D11RenderTargetView_Release(g_natRtv); g_natRtv = NULL; }
     if (g_natDsv) { ID3D11DepthStencilView_Release(g_natDsv); g_natDsv = NULL; }
     if (g_natDepthTex) { ID3D11Texture2D_Release(g_natDepthTex); g_natDepthTex = NULL; }
@@ -206,9 +215,23 @@ static int NatTargets(void) {
     ID3D11Texture2D* bb = NULL;
     if (FAILED(IDXGISwapChain_GetBuffer(g_natSc, 0, &g_natIidTex2D, (void**)&bb))) return 0;
     HRESULT hr = ID3D11Device_CreateRenderTargetView(g_natDev, (ID3D11Resource*)bb, NULL, &g_natRtv);
-    ID3D11Texture2D_Release(bb);
+    g_natBack = bb;                                     /* (kept: the antialiased picture is resolved into it) */
     if (FAILED(hr)) return 0;
-    D3D11_TEXTURE2D_DESC td = { (UINT)g_natW, (UINT)g_natH, 1, 1, DXGI_FORMAT_D32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0 };
+    /* antialiasing: draw into a multisampled picture, resolved into the back buffer */
+    g_natSamples = 1;
+    for (int n = g_natMsaa; n >= 2; n >>= 1) {
+        UINT q = 0;
+        if (SUCCEEDED(ID3D11Device_CheckMultisampleQualityLevels(g_natDev, DXGI_FORMAT_R8G8B8A8_UNORM, n, &q)) && q > 0) { g_natSamples = n; break; }
+    }
+    if (g_natSamples > 1) {
+        D3D11_TEXTURE2D_DESC md = { (UINT)g_natW, (UINT)g_natH, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { (UINT)g_natSamples, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET, 0, 0 };
+        if (FAILED(ID3D11Device_CreateTexture2D(g_natDev, &md, NULL, &g_natMsTex)) ||
+            FAILED(ID3D11Device_CreateRenderTargetView(g_natDev, (ID3D11Resource*)g_natMsTex, NULL, &g_natMsRtv))) {
+            if (g_natMsTex) { ID3D11Texture2D_Release(g_natMsTex); g_natMsTex = NULL; }
+            g_natSamples = 1;
+        }
+    }
+    D3D11_TEXTURE2D_DESC td = { (UINT)g_natW, (UINT)g_natH, 1, 1, DXGI_FORMAT_D32_FLOAT, { (UINT)g_natSamples, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0 };
     if (FAILED(ID3D11Device_CreateTexture2D(g_natDev, &td, NULL, &g_natDepthTex))) return 0;
     return SUCCEEDED(ID3D11Device_CreateDepthStencilView(g_natDev, (ID3D11Resource*)g_natDepthTex, NULL, &g_natDsv));
 }
@@ -640,6 +663,31 @@ static void NatCornerAdjust(float* x, float* y) {
     }
 }
 
+/* Showing the frame. The game runs at 60 frames a second by its own timer; with vsync the
+   screen's refresh paces it instead when it is 60 Hz or a multiple (each frame shown 1, 2 or 4
+   times): one clock, no judder, no tearing. Other refresh rates: the game's timer, vsync per
+   refresh. Without vsync: the game's timer, shown at once. */
+#define EMU_NO_FRAME_LIMIT ((volatile int*)0x0B5CA570)
+static void NatPresentPaced(void) {
+    static DWORD lastCheck; static int hz;
+    DWORD now = GetTickCount();
+    if (!hz || now - lastCheck > 2000) {               /* the refresh of the monitor the game is on */
+        lastCheck = now;
+        MONITORINFOEXW mi; mi.cbSize = sizeof mi; DEVMODEW dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+        if (GetMonitorInfoW(MonitorFromWindow(g_natWnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO*)&mi) &&
+            EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) hz = (int)dm.dmDisplayFrequency;
+        else hz = 60;
+    }
+    int interval = 0, paced = 0;
+    if (g_natVsync) {
+        int n = (hz + 30) / 60; if (n < 1) n = 1; if (n > 4) n = 4;
+        float per = (float)hz / n;
+        if (per > 58.5f && per < 61.5f) { interval = n; paced = 1; } else interval = 1;
+    }
+    *EMU_NO_FRAME_LIMIT = paced;                      /* (the game's own limiter only when the screen does not pace it) */
+    IDXGISwapChain_Present(g_natSc, interval, 0);
+}
+
 /* the frame: instead of the emulator's renderer (RENDER_FUNC) */
 static int NatFrame(void) {
     if (g_natFailed) return 0;
@@ -810,9 +858,10 @@ static int NatFrame(void) {
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_natCtx, (ID3D11Resource*)g_natCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mc))) { memcpy(mc.pData, &cb, sizeof cb); ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natCb, 0); }
 
     float black[4] = { 0, 0, 0, 1 };
-    ID3D11DeviceContext_ClearRenderTargetView(g_natCtx, g_natRtv, black);
+    ID3D11RenderTargetView* rt = g_natMsRtv ? g_natMsRtv : g_natRtv;
+    ID3D11DeviceContext_ClearRenderTargetView(g_natCtx, rt, black);
     ID3D11DeviceContext_ClearDepthStencilView(g_natCtx, g_natDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
-    ID3D11DeviceContext_OMSetRenderTargets(g_natCtx, 1, &g_natRtv, g_natDsv);
+    ID3D11DeviceContext_OMSetRenderTargets(g_natCtx, 1, &rt, g_natDsv);
     D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
     ID3D11DeviceContext_RSSetViewports(g_natCtx, 1, &vp);
     D3D11_RECT sc = { (LONG)g_offX, (LONG)g_offY, (LONG)(w - g_offX), (LONG)(h - g_offY) };   /* the picture area (bands stay black) */
@@ -835,7 +884,8 @@ static int NatFrame(void) {
         ID3D11DeviceContext_OMSetBlendState(g_natCtx, runs[r].mode == 2 ? g_natBlendHalf : g_natBlendOff, bf, 0xffffffff);
         ID3D11DeviceContext_Draw(g_natCtx, runs[r].count, runs[r].first);
     }
-    IDXGISwapChain_Present(g_natSc, 1, 0);
+    if (g_natMsTex) ID3D11DeviceContext_ResolveSubresource(g_natCtx, (ID3D11Resource*)g_natBack, 0, (ID3D11Resource*)g_natMsTex, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+    NatPresentPaced();
     *POLY_COUNT = 0;                          /* as the emulator's renderer does: the DSP starts a new list */
     return 1;
 }

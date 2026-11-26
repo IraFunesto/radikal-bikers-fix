@@ -528,12 +528,13 @@ static void PadName(int c, wchar_t* out, int n) {
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
        ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG, ID_EXTRACT,
-       ID_TEXEXTRACT, ID_NATIVE, ID_KEY0 = 200, ID_PAD0 = 300 };
+       ID_TEXEXTRACT, ID_NATIVE, ID_AA, ID_HZ, ID_VSYNC, ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
     HWND wnd, res, full, win, steer, dz, padname, hint, keyBtn[NACT], padBtn[NACT];
     HWND lkId, lkMode, lkPeer, lkPort, lkInfo, lkPeerLbl, lkPortLbl;
-    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native;
+    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native, aa, hz, vsync;
+    int hzList[24], nhz;
     int nmon; RECT monRc[8]; char monName[8][40];
     HFONT font, bold;
     int result;                 /* 0 running, 1 play, 2 quit, 3 rebuild (language changed) */
@@ -660,6 +661,32 @@ static int LMonIndex(const char* name) {
 }
 
 /* the monitor the game window goes on (also used by the window hook) */
+/* the refresh rates the chosen monitor offers at its current size */
+static void LFillRefresh(void) {
+    SendMessageW(L.hz, CB_RESETCONTENT, 0, 0);
+    SendMessageW(L.hz, CB_ADDSTRING, 0, (LPARAM)TR(L"Come Windows", L"As Windows"));
+    L.nhz = 0;
+    int mi = (int)SendMessageW(L.mon, CB_GETCURSEL, 0, 0);
+    wchar_t dev[40]; MultiByteToWideChar(CP_ACP, 0, mi > 0 && mi < L.nmon ? L.monName[mi] : "", -1, dev, 40);
+    DEVMODEW cur; memset(&cur, 0, sizeof cur); cur.dmSize = sizeof cur;
+    if (!EnumDisplaySettingsW(dev[0] ? dev : NULL, ENUM_CURRENT_SETTINGS, &cur)) return;
+    DEVMODEW dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+    for (DWORD i = 0; EnumDisplaySettingsW(dev[0] ? dev : NULL, i, &dm) && L.nhz < 24; i++) {
+        if (dm.dmPelsWidth != cur.dmPelsWidth || dm.dmPelsHeight != cur.dmPelsHeight || dm.dmDisplayFrequency < 50) continue;
+        int f = (int)dm.dmDisplayFrequency, k2 = 0;
+        while (k2 < L.nhz && L.hzList[k2] != f) k2++;
+        if (k2 < L.nhz) continue;
+        int at = L.nhz; while (at > 0 && L.hzList[at - 1] > f) { L.hzList[at] = L.hzList[at - 1]; at--; }
+        L.hzList[at] = f; L.nhz++;
+    }
+    int sel = 0;
+    for (int k2 = 0; k2 < L.nhz; k2++) {
+        wchar_t s[24]; wsprintfW(s, L"%d Hz", L.hzList[k2]); SendMessageW(L.hz, CB_ADDSTRING, 0, (LPARAM)s);
+        if (L.hzList[k2] == g_natHz) sel = k2 + 1;
+    }
+    SendMessageW(L.hz, CB_SETCURSEL, sel, 0);
+}
+
 static RECT CfgMonitorRect(void) {
     if (!L.nmon) LBuildMonitors();
     return L.monRc[LMonIndex(g_cfg.monitor)];
@@ -790,6 +817,9 @@ static void LFillControls(void) {
     SendMessageW(L.win, BM_SETCHECK, g_cfg.disp == 1 ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(L.bord, BM_SETCHECK, g_cfg.disp == 2 ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(L.native, BM_SETCHECK, g_natOn ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(L.aa, CB_SETCURSEL, g_natMsaa >= 8 ? 3 : g_natMsaa >= 4 ? 2 : g_natMsaa >= 2 ? 1 : 0, 0);
+    SendMessageW(L.vsync, BM_SETCHECK, g_natVsync ? BST_CHECKED : BST_UNCHECKED, 0);
+    LFillRefresh();
     SendMessageW(L.aspect, CB_SETCURSEL, g_cfg.aspect, 0);
     SendMessageW(L.mon, CB_RESETCONTENT, 0, 0);
     for (int i = 0; i < L.nmon; i++) {
@@ -822,6 +852,10 @@ static void LReadControls(void) {
                : SendMessageW(L.win, BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
     g_cfg.windowed = g_cfg.disp != 0;
     g_natOn = SendMessageW(L.native, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    { int a2 = (int)SendMessageW(L.aa, CB_GETCURSEL, 0, 0); g_natMsaa = a2 == 3 ? 8 : a2 == 2 ? 4 : a2 == 1 ? 2 : 0; }
+    g_natVsync = SendMessageW(L.vsync, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    { int h2 = (int)SendMessageW(L.hz, CB_GETCURSEL, 0, 0); g_natHz = h2 > 0 && h2 <= L.nhz ? L.hzList[h2 - 1] : 0; }
+    PutInt("Video", "Antialiasing", g_natMsaa); PutInt("Video", "VSync", g_natVsync); PutInt("Video", "RefreshRate", g_natHz);
     WritePrivateProfileStringA("Video", "Renderer", g_natOn ? "native" : "original", g_ini);
     int a = (int)SendMessageW(L.aspect, CB_GETCURSEL, 0, 0); g_cfg.aspect = a >= 0 && a < NASPECT ? a : 0;
     int mi = (int)SendMessageW(L.mon, CB_GETCURSEL, 0, 0);
@@ -939,6 +973,7 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if ((id == ID_LKID || id == ID_LKMODE) && HIWORD(w) == CBN_SELCHANGE) { LUpdateProfile(); LLinkEnable(); LVideoInfo(); return 0; }
         if ((id == ID_FULL || id == ID_WIN || id == ID_BORD) && HIWORD(w) == BN_CLICKED) { LVideoInfo(); return 0; }
+        if (id == ID_MON && HIWORD(w) == CBN_SELCHANGE) LFillRefresh();
         if ((id == ID_RES || id == ID_ASPECT || id == ID_MON) && HIWORD(w) == CBN_SELCHANGE) { LVideoInfo(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_DROPDOWN) { LReadPadDevice(); LFillPadDevices(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_SELCHANGE) { LReadPadDevice(); return 0; }
@@ -1048,7 +1083,7 @@ static int RunLauncher(void) {
     float k = dpi / 96.0f;
 #define S(v) ((int)((v) * k + 0.5f))
     const int LK = 118;                     /* height of the link group */
-    const int V = 158;                      /* extra height of the video group (+ music, texture and renderer rows) */
+    const int V = 188;                      /* extra height of the video group (+ music, texture, renderer and picture rows) */
     int W = S(560), rowH = S(30), top = S(204 + LK + V), H = top + NACT * rowH + S(118);
     RECT r = { 0, 0, W, H };
     DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -1107,6 +1142,13 @@ static int RunLauncher(void) {
         L.native = LMake(L"BUTTON", TR(L"Renderer nativo Direct3D 11 (consigliato: pi\x00f9 fluido, texture HD senza cali)",
                                        L"Native Direct3D 11 renderer (recommended: smoother, HD textures without drops)"),
                          BS_AUTOCHECKBOX | WS_TABSTOP, S(26), S(212), S(510), S(22), ID_NATIVE);
+        LMake(L"STATIC", L"Antialiasing:", 0, S(26), S(246), S(92), S(20), 0);
+        L.aa = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(242), S(80), S(200), ID_AA);
+        SendMessageW(L.aa, CB_ADDSTRING, 0, (LPARAM)TR(L"Spento", L"Off"));
+        SendMessageW(L.aa, CB_ADDSTRING, 0, (LPARAM)L"2x"); SendMessageW(L.aa, CB_ADDSTRING, 0, (LPARAM)L"4x"); SendMessageW(L.aa, CB_ADDSTRING, 0, (LPARAM)L"8x");
+        LMake(L"STATIC", TR(L"Frequenza:", L"Refresh:"), 0, S(214), S(246), S(70), S(20), 0);
+        L.hz = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(286), S(242), S(120), S(300), ID_HZ);
+        L.vsync = LMake(L"BUTTON", L"VSync", BS_AUTOCHECKBOX | WS_TABSTOP, S(416), S(244), S(130), S(22), ID_VSYNC);
     }
 
     t = LMake(L"BUTTON", TR(L"Collegamento tra due cabinati (gioco in rete)", L"Link between two cabinets (two-player)"), BS_GROUPBOX, S(12), S(100 + V), S(536), S(LK - 8), 0);
@@ -1208,6 +1250,14 @@ static HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD 
 }
 
 static void ApplySettings(void) {
+    if (g_natOn && g_natHz > 0 && g_cfg.disp != 1) {   /* the chosen refresh (Windows puts it back when the game ends) */
+        wchar_t dev[40]; MultiByteToWideChar(CP_ACP, 0, g_cfg.monitor, -1, dev, 40);
+        DEVMODEW dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+        if (EnumDisplaySettingsW(dev[0] ? dev : NULL, ENUM_CURRENT_SETTINGS, &dm) && (int)dm.dmDisplayFrequency != g_natHz) {
+            dm.dmDisplayFrequency = (DWORD)g_natHz; dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+            ChangeDisplaySettingsExW(dev[0] ? dev : NULL, &dm, NULL, CDS_FULLSCREEN, NULL);
+        }
+    }
     g_aspect = kAspect[g_cfg.aspect];
     g_musGain = g_cfg.musVol * 410 / 100;          /* external music volume chosen in the launcher (100 % = 1.6x, see MusInit) */
     *G_STEER_MODE = g_cfg.steer ? 1 : 0;

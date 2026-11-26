@@ -1710,7 +1710,12 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             np = strrchr(ni, 92); strcpy(np ? np + 1 : ni, "radikalb_fix.ini");
             GetPrivateProfileStringA("Video", "Renderer", "native", v, sizeof v, ni);
             g_natOn = lstrcmpiA(v, "original") != 0;           /* native unless asked otherwise (falls back by itself) */
-            if (GetEnvironmentVariableA("RB_NATIVE", v, sizeof v)) g_natOn = v[0] == '1'; }
+            if (GetEnvironmentVariableA("RB_NATIVE", v, sizeof v)) g_natOn = v[0] == '1';
+            g_natMsaa = GetPrivateProfileIntA("Video", "Antialiasing", 0, ni);
+            g_natVsync = GetPrivateProfileIntA("Video", "VSync", 1, ni) != 0;
+            g_natHz = GetPrivateProfileIntA("Video", "RefreshRate", 0, ni);
+            g_natTestKeys = GetPrivateProfileIntA("Debug", "TestKeys", 0, ni) != 0;
+            if (GetEnvironmentVariableA("RB_KEYS", v, sizeof v)) g_natTestKeys = 1; }
         InstallDrawDistHook();
         InstallRiskyObjects();
 #ifdef LIVE_PATCH
