@@ -55,6 +55,20 @@ static int g_natHdOn, g_natHdK;
 static unsigned long long g_natXfHash[128];             /* palette contents the transforms were made for */
 static float g_natIdxW[128][256];                       /* how often each colour index is used with each painted palette */
 static int g_natFailed;
+/* test keys (while playing): F9 polygon growth, F10 index-mix pictures, F11 edge-on strips; each press toggles */
+static int g_natKeys;
+static void NatLog(const char* m);
+static void NatKeys(void) {
+    static SHORT prev[3]; static const int vk[3] = { VK_F9, VK_F10, VK_F11 };
+    for (int q = 0; q < 3; q++) {
+        SHORT st = GetAsyncKeyState(vk[q]);
+        if ((st & 0x8000) && !(prev[q] & 0x8000)) {
+            g_natKeys ^= 1 << q;
+            char m[80]; wsprintfA(m, "keys: growth %s, index mix %s, edge-on strips %s", g_natKeys & 1 ? "OFF" : "on", g_natKeys & 2 ? "OFF" : "on", g_natKeys & 4 ? "SHOWN" : "removed"); NatLog(m);
+        }
+        prev[q] = st;
+    }
+}
 
 #define NAT_MAXPOLY 32768
 #define NAT_MAXVERT 262144
@@ -114,6 +128,8 @@ static const char g_natHlsl[] =
 /* the enlarged picture of the tile (its texel centres line up with the original's) */
 /* each slice has a border of 1/34 of its size taken from the neighbouring tiles: no seam at the tile edges */
 /* (gradients from the continuous coordinates: the jump at the tile edge must not pick the smallest mipmap) */
+/* (a strip seen edge-on: the same wide footprint both ways, so the average of what is squeezed in) */
+"        if (p.d.w != 0) { float2 gm = dot(gx, gx) > dot(gy, gy) ? gx : gy; gx = gm; gy = gm.yx * float2(1, -1); }\n"
 "        float4 h = hd.SampleGrad(lin, float3(1.0 / 34 + (wu - (tile & 15) * 256) / 256 * (32.0 / 34), 1.0 / 34 + (wv - (tile >> 4) * 256) / 256 * (32.0 / 34), tile), gx, gy);\n"
 "        a = h.a;\n"
 "        uint sp = prim.Load(int3((uint)wu >> 4, (uint)wv >> 4, 0));\n"
@@ -125,7 +141,7 @@ static const char g_natHlsl[] =
    colour indices, coloured with this palette (sharp edges, exact colours). Only close
    up: far away the filtered picture above is better. */
 "        float S = hdK * 272.0, foot = max(length(gx), length(gy)) * S;\n"
-"        if (xerr[pal * 128 + sp] > 0.02 && foot < 1.5) {\n"
+"        if ((hdOn & 2) == 0 && xerr[pal * 128 + sp] > 0.02 && foot < 1.5) {\n"
 "            float2 hp = float2(hdK * 8 + (wu - (tile & 15) * 256) * hdK, hdK * 8 + (wv - (tile >> 4) * 256) * hdK) - 0.5;\n"
 "            int2 b0 = (int2)floor(hp); float2 fr = hp - b0; int sm = (int)S - 1;\n"
 "            int x0 = clamp(b0.x, 0, sm), x1 = clamp(b0.x + 1, 0, sm), y0 = clamp(b0.y, 0, sm), y1 = clamp(b0.y + 1, 0, sm);\n"
@@ -146,7 +162,9 @@ static const char g_natHlsl[] =
 "        float3 big = float3(9, 9, 9);\n"
 "        float3 mn = min(min(o00 > 0 ? t00 : big, o10 > 0 ? t10 : big), min(o01 > 0 ? t01 : big, o11 > 0 ? t11 : big)) - 0.015;\n"
 "        float3 mx = max(max(o00 > 0 ? t00 : -big, o10 > 0 ? t10 : -big), max(o01 > 0 ? t01 : -big, o11 > 0 ? t11 : -big)) + 0.015;\n"
-"        c.rgb = clamp(c.rgb, mn, mx);\n"
+/* (only close up: where many texels fall on one pixel, e.g. a strip of face seen edge-on,
+   the filtered average is right and pulling it back to single texels shows a hard line) */
+"        if (foot < 1.0) c.rgb = clamp(c.rgb, mn, mx);\n"
 /* see-through as in THIS palette (the picture's own palette may hide other texels): the
    enlarged picture only shapes the edges between see-through and solid */
 "        float on = o00 + o10 + o01 + o11;\n"
@@ -488,6 +506,22 @@ static int NatFrame(void) {
     HWND parent = g_gameWnd;
     int w = *GAME_WIDTH, h = *GAME_HEIGHT;
     if (!parent || w < 160 || h < 120) return 0;
+    NatKeys();
+    {   /* test (RB_REPLAY=<file>): draw a frame saved from another run (livedump.py / RB_POLYDUMP) */
+        static int on = -1; static unsigned* rl; static unsigned rn; static unsigned short rp[128 * 256];
+        if (on < 0) {
+            char p[MAX_PATH]; on = 0;
+            if (GetEnvironmentVariableA("RB_REPLAY", p, sizeof p)) {
+                HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); DWORD rd;
+                if (f != INVALID_HANDLE_VALUE) {
+                    ReadFile(f, &rn, 4, &rd, NULL);
+                    if (rn <= POLY_CAP && (rl = (unsigned*)malloc(rn * 4))) { ReadFile(f, rl, rn * 4, &rd, NULL); ReadFile(f, rp, sizeof rp, &rd, NULL); on = 1; }
+                    CloseHandle(f);
+                }
+            }
+        }
+        if (on) { memcpy(POLY_LIST, rl, rn * 4); *POLY_COUNT = rn; memcpy((void*)TEX_PALS, rp, sizeof rp); }
+    }
     {   /* test (RB_POLYDUMP=<dir>): the frame's polygons and palettes every 2.5 s */
         static int on = -1; static char dir[MAX_PATH]; static DWORD last;
         if (on < 0) on = GetEnvironmentVariableA("RB_POLYDUMP", dir, sizeof dir) > 0;
@@ -556,7 +590,34 @@ static int NatFrame(void) {
                 }
                 q->e[0] = u0; q->e[1] = u1; q->e[2] = v0; q->e[3] = v1;
             }
-            if (mode == 0 && k <= 64) {
+            static int exp0 = -1;
+            if (exp0 < 0) { char e[16]; exp0 = GetEnvironmentVariableA("RB_EXP", e, sizeof e) ? atoi(e) : 0; }
+            int exp_ = exp0 ^ (g_natKeys & 1) ^ ((g_natKeys >> 1) & 2);   /* bit 0: no growth, bit 1: keep edge-on strips */
+            if (!(exp_ & 2) && mode == 0 && k <= 64) {
+                /* A strip of a model seen exactly edge-on (e.g. the fold between the upper and
+                   lower half of a face): a few units thin, with a big piece of texture squeezed
+                   across it. At the arcade's resolution it is a pixel; enlarged it shows as a
+                   line of whatever colours are squeezed in (Nina's purple line under the nose).
+                   Its neighbours meet over it, so it is left out. Only small ones whose plane passes right by the eye (z0 under 3000: the folds of a model up close; road and walls, even far away and seen at a grazing angle, have tens of thousands) - the ground in the distance must stay. (A thin pole or wire has its
+                   texture laid along it, not squeezed across: it stays.) */
+                float area = 0, maxl = 0, ldx = 0, ldy = 0, cx = 0, cy = 0;
+                for (unsigned c = 0; c < k; c++) {
+                    unsigned d2 = (c + 1) % k; area += vx[c] * vy[d2] - vx[d2] * vy[c];
+                    float dx = vx[d2] - vx[c], dy = vy[d2] - vy[c], l = sqrtf(dx * dx + dy * dy);
+                    if (l > maxl) { maxl = l; ldx = dx / l; ldy = dy / l; }
+                    cx += vx[c]; cy += vy[c];
+                }
+                float thick = maxl > 0 ? fabsf(area) * 0.5f / maxl * 2 : 0;
+                cx /= k; cy /= k;
+                if (thick < 12 && maxl > 0) {
+                    #define NAT_UV(X, Y, U, V) { float o_ = F[i + 3] * (Y) + F[i + 4] * (X) + F[i + 8]; U = (F[i + 5] * (Y) + F[i + 6] * (X) + F[i + 9]) / o_; V = (F[i + 1] * (Y) + F[i + 2] * (X) + F[i + 7]) / o_; }
+                    float u0, v0, ua, va, ub, vb;
+                    NAT_UV(cx, cy, u0, v0); NAT_UV(cx + ldx, cy + ldy, ua, va); NAT_UV(cx - ldy, cy + ldx, ub, vb);
+                    float along = sqrtf((ua - u0) * (ua - u0) + (va - v0) * (va - v0)), across = sqrtf((ub - u0) * (ub - u0) + (vb - v0) * (vb - v0));
+                    if (across > 6 * (along > 0.3f ? along : 0.3f) && across * thick > 8 && F[i] < 3000 && maxl < 200) { i = j; continue; }
+                }
+            }
+            if (!(exp_ & 1) && mode == 0 && k <= 64) {
                 /* The game rounds corners to whole units of its 576 x 432 screen, so two
                    pieces that should meet (the two halves of a face) can leave a crack of up
                    to a unit; enlarged that shows as a line of what is behind. Each solid 3D
@@ -597,7 +658,7 @@ static int NatFrame(void) {
     ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natVb, 0);
     ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natPolys, 0);
 
-    NatCb cb = { (float)w, (float)h, g_offX, g_offY, s, xmax, ymax, g_depthA, g_depthB, g_depthLo, (unsigned)g_natHdOn, (unsigned)g_natHdK };
+    NatCb cb = { (float)w, (float)h, g_offX, g_offY, s, xmax, ymax, g_depthA, g_depthB, g_depthLo, (unsigned)g_natHdOn | (unsigned)(g_natKeys & 2), (unsigned)g_natHdK };
     D3D11_MAPPED_SUBRESOURCE mc;
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_natCtx, (ID3D11Resource*)g_natCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mc))) { memcpy(mc.pData, &cb, sizeof cb); ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natCb, 0); }
 
