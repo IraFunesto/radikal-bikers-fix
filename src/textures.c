@@ -680,13 +680,22 @@ static DWORD WINAPI TexExtractThread(LPVOID unused) {
         HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (f != INVALID_HANDLE_VALUE) { WriteFile(f, g_texSnap, sizeof g_texSnap, &w, NULL); CloseHandle(f); }
     }
+    /* tiles.txt: where each picture sits in the atlas (16 tiles across, 32 down), for upscaling
+       tools that want the neighbouring pictures as context at the edges */
+    char lp[MAX_PATH + 16]; wsprintfA(lp, "%s\\tiles.txt", g_texDumpDir);
+    HANDLE lf = CreateFileA(lp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     for (int t = 0; t < 512; t++) {                  /* the colour variants are made from these when playing */
         if (!g_texUsedTile[t]) continue;
         char path[MAX_PATH + 32];
         TexName(path, g_texDumpDir, TexTileHash(t), TEX_COMPOSITE);
         if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) { TexPaint(buf, t, TEX_COMPOSITE); TexWritePng(path, buf, TEX_TILE, TEX_TILE); }
+        if (lf != INVALID_HANDLE_VALUE) {
+            char line[64]; DWORD w; const char* n = strrchr(path, '\\');
+            int len = wsprintfA(line, "%s %d\r\n", n ? n + 1 : path, t); WriteFile(lf, line, len, &w, NULL);
+        }
         g_texExtractDone++;
     }
+    if (lf != INVALID_HANDLE_VALUE) CloseHandle(lf);
     g_texExtract = 3;
     return 0;
 }
