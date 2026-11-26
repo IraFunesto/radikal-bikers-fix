@@ -284,9 +284,20 @@ static long MusMatch(const float* q, long qn, const float* x, long xn, long lo, 
     return best;
 }
 
+/* Names in two languages. The DLL reads either; what it creates follows the
+   launcher language (the pizza names stay Italian, the game is set in Italy). */
+static const char* const kSongIt[7] = { "gara_diavola", "gara_capricciosa", "menu", "selezione", "titoli", "finale", "breve" };
+static const char* const kSongEn[7] = { "race_diavola", "race_capricciosa", "menu", "selection", "titles", "ending", "short" };
+static int MusSongIndex(const char* nm) {      /* "gara_diavola", "race_diavola", ... -> 0..6 */
+    if (!lstrcmpiA(nm, "gara_margherita")) return 1;   /* folders extracted before 2026-11-26 */
+    for (int i = 0; i < 7; i++) if (!lstrcmpiA(nm, kSongIt[i]) || !lstrcmpiA(nm, kSongEn[i])) return i;
+    return -1;
+}
+static char g_musRepDir[MAX_PATH];             /* the replacements folder in use */
+
 static void MusReport(const char* line) {
     char path[MAX_PATH]; DWORD n;
-    wsprintfA(path, "%s\\sostituzioni\\risultato.txt", g_musDir);
+    wsprintfA(path, "%s\\%s", g_musRepDir, g_lang ? "result.txt" : "risultato.txt");
     HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return;
     WriteFile(f, line, lstrlenA(line), &n, NULL); WriteFile(f, "\r\n", 2, &n, NULL);
@@ -537,6 +548,10 @@ static DWORD WINAPI MusLoadSongs(LPVOID unused) {
     char path[MAX_PATH], files[16][64]; short* pcm[16]; DWORD frames[16]; int nf = 0;
     wsprintfA(path, "%s\\brani.txt", g_musDir);
     HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        wsprintfA(path, "%s\\tracks.txt", g_musDir);
+        f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    }
     if (f == INVALID_HANDLE_VALUE) return 0;
     DWORD size = GetFileSize(f, NULL), n;
     char* t = (char*)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size + 1);
@@ -574,25 +589,37 @@ static DWORD WINAPI MusLoadSongs(LPVOID unused) {
     }
     HeapFree(GetProcessHeap(), 0, t);
     g_musSegs = segs; g_songs = nf;
-    /* better recordings in musica\sostituzioni */
-    wsprintfA(path, "%s\\sostituzioni\\risultato.txt", g_musDir);
-    DeleteFileA(path);
+    /* better recordings in musica\sostituzioni (or music\replacements): any of the
+       names, in either language, with or without the brano_ / track_ prefix */
+    static const char* const kRepDir[2] = { "sostituzioni", "replacements" };
+    static const char* const kRes[2] = { "risultato.txt", "result.txt" };
+    for (int d = 0; d < 2; d++) for (int r = 0; r < 2; r++) {
+        wsprintfA(path, "%s\\%s\\%s", g_musDir, kRepDir[d], kRes[r]); DeleteFileA(path);
+    }
+    wsprintfA(g_musRepDir, "%s\\%s", g_musDir, kRepDir[g_lang ? 1 : 0]);
+    if (GetFileAttributesA(g_musRepDir) == INVALID_FILE_ATTRIBUTES)        /* the one that exists */
+        wsprintfA(g_musRepDir, "%s\\%s", g_musDir, kRepDir[g_lang ? 0 : 1]);
     for (int fi = 0; fi < nf; fi++) {
         char nm[64];
-        if (!pcm[fi] || _strnicmp(files[fi], "brano_", 6)) continue;
-        lstrcpynA(nm, files[fi] + 6, sizeof nm);
+        if (!pcm[fi]) continue;
+        if (!_strnicmp(files[fi], "brano_", 6)) lstrcpynA(nm, files[fi] + 6, sizeof nm);
+        else if (!_strnicmp(files[fi], "track_", 6)) lstrcpynA(nm, files[fi] + 6, sizeof nm);
+        else continue;
         char* dot = strrchr(nm, '.'); if (dot) *dot = 0;
-        /* folders extracted before 2026-11-26 call the Capricciosa soundtrack "gara_margherita" */
-        if (!lstrcmpiA(nm, "gara_margherita")) lstrcpyA(nm, "gara_capricciosa");
-        static const char* const kFmt[4] = { "%s\\sostituzioni\\%s.wav", "%s\\sostituzioni\\%s.flac",
-                                             "%s\\sostituzioni\\brano_%s.wav", "%s\\sostituzioni\\brano_%s.flac" };
+        int song = MusSongIndex(nm);
+        if (song < 0) continue;
         int found = 0;
-        for (int v = 0; v < 4 && !found; v++) {
-            wsprintfA(path, kFmt[v], g_musDir, nm);
-            found = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-        }
+        for (int d = 0; d < 2 && !found; d++)
+            for (int lang = 0; lang < 2 && !found; lang++)
+                for (int pre = 0; pre < 3 && !found; pre++)
+                    for (int ext = 0; ext < 2 && !found; ext++) {
+                        wsprintfA(path, "%s\\%s\\%s%s.%s", g_musDir, kRepDir[d], pre == 0 ? "" : pre == 1 ? "brano_" : "track_",
+                                  lang ? kSongEn[song] : kSongIt[song], ext ? "flac" : "wav");
+                        found = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+                        if (found) wsprintfA(g_musRepDir, "%s\\%s", g_musDir, kRepDir[d]);
+                    }
         if (!found) continue;
-        short* np = MusReplace(fi, pcm[fi], frames[fi], path, nm);
+        short* np = MusReplace(fi, pcm[fi], frames[fi], path, g_lang ? kSongEn[song] : kSongIt[song]);
         if (np) { HeapFree(GetProcessHeap(), 0, pcm[fi]); pcm[fi] = np; }
     }
     g_musSongsReady = 1;
@@ -601,8 +628,13 @@ static DWORD WINAPI MusLoadSongs(LPVOID unused) {
 
 /* the segment the player can go on with without waiting for the game: every
    soundtrack position consistent with the game's commands must agree on it */
+static volatile DWORD g_musLastCmdTick;   /* when the game last asked for a music piece */
 static int MusPredict(void) {
     if (!g_musSongsReady || !g_cands || g_musCur < 256) return -1;
+    /* only while the game is still playing this music: if it has asked for nothing for
+       longer than any piece lasts, it has moved on (end of the race, score screen...)
+       and going on by ourselves would play the old music over the new one */
+    if (GetTickCount() - g_musLastCmdTick > 10000) return -1;
     int id = -1, segF = -1;
     for (int c = 0; c < g_cands; c++) {
         int f = g_candF[c], i = g_candI[c];
@@ -844,6 +876,7 @@ static int MusStart(void) {
 /* ---- command filter ------------------------------------------------------ */
 static void MusPlay(int id) {
     LONGLONG pos = g_musGamePos ? g_musGamePos() : 0;
+    g_musLastCmdTick = GetTickCount();
     EnterCriticalSection(&g_musLock);
     int inSong = g_cands && MusTrack(id);
     if (inSong && g_musAhead > 0) {                      /* the player is already there */
@@ -961,6 +994,9 @@ static void CmdDone(void (*fwd)(unsigned)) {          /* a whole, valid command 
         MusPlay(m[1]);
         return;
     }
+    /* something else started on the music channel (a sound we do not play): it takes
+       the channel, so our music stops as the sound CPU's would have */
+    if (m[0] == 0x20 && g_musOn) { MusLog("channel 0 taken by sound %02X", m[1], 0); MusStop(); }
     for (int i = 0; i < n; i++) fwd(m[i]);
 }
 static void MusFeed(unsigned b, void (*fwd)(unsigned)) {
@@ -1022,13 +1058,23 @@ static void MusInit(const char* ini) {
     if (vol < 0) vol = 0;
     if (vol > 200) vol = 200;
     g_musGain = vol * 256 / 100;
+    {   /* the launcher's language (it sets g_lang again later): needed here for the names */
+        char lang[16];
+        GetPrivateProfileStringA("Launcher", "Language", "auto", lang, sizeof lang, ini);
+        g_lang = !lstrcmpiA(lang, "it") ? 0 : !lstrcmpiA(lang, "en") ? 1 : PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_ITALIAN;
+    }
     GetModuleFileNameA(NULL, g_musDir, MAX_PATH);
     p = strrchr(g_musDir, '\\'); strcpy(p ? p + 1 : g_musDir, "musica");
+    if (GetFileAttributesA(g_musDir) == INVALID_FILE_ATTRIBUTES) strcpy(p ? p + 1 : g_musDir, "music");
     DWORD a = GetFileAttributesA(g_musDir);
     g_musOn = a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
     g_musGameAudioTick = GetTickCount();
     char lp[MAX_PATH];
-    if (GetEnvironmentVariableA("RB_MUSLOG", lp, sizeof lp)) {
+    int wantLog = GetEnvironmentVariableA("RB_MUSLOG", lp, sizeof lp) != 0;
+    if (!wantLog && GetPrivateProfileIntA("Debug", "AudioLog", 0, ini)) {   /* report for the user to send */
+        lstrcpyA(lp, ini); char* q = strrchr(lp, '\\'); strcpy(q ? q + 1 : lp, "radikalb_music.log"); wantLog = 1;
+    }
+    if (wantLog) {
         g_musLog = CreateFileA(lp, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
         if (g_musLog == INVALID_HANDLE_VALUE) g_musLog = NULL;
     }

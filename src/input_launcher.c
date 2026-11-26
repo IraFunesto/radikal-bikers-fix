@@ -263,6 +263,64 @@ static int PollXInput(void) {
     return 0;
 }
 
+/* The joystick API often names a pad generically ("Microsoft PC joystick driver").
+   The real name is the HID product string: found by vendor / product id among the
+   HID devices (hid.dll and setupapi.dll loaded on demand); a few known pads as a
+   fallback. Only for display: settings still match the pad as before. */
+#include <setupapi.h>
+static void JoyFriendlyName(const JOYCAPSW* caps, wchar_t* out, int n) {
+    static struct { WORD vid, pid; wchar_t name[96]; } cache[8]; static int nc;
+    for (int i = 0; i < nc; i++)
+        if (cache[i].vid == caps->wMid && cache[i].pid == caps->wPid) { lstrcpynW(out, cache[i].name, n); return; }
+    wchar_t found[96] = { 0 };
+    HMODULE hid = LoadLibraryA("hid.dll"), sa = LoadLibraryA("setupapi.dll");
+    typedef void (__stdcall *GetGuid_t)(GUID*);
+    typedef BOOLEAN (__stdcall *GetAttr_t)(HANDLE, void*);
+    typedef BOOLEAN (__stdcall *GetStr_t)(HANDLE, void*, ULONG);
+    GetGuid_t getGuid = hid ? (GetGuid_t)GetProcAddress(hid, "HidD_GetHidGuid") : NULL;
+    GetAttr_t getAttr = hid ? (GetAttr_t)GetProcAddress(hid, "HidD_GetAttributes") : NULL;
+    GetStr_t getProd = hid ? (GetStr_t)GetProcAddress(hid, "HidD_GetProductString") : NULL;
+    typedef HDEVINFO (__stdcall *ClassDevs_t)(const GUID*, PCWSTR, HWND, DWORD);
+    typedef BOOL (__stdcall *EnumIf_t)(HDEVINFO, void*, const GUID*, DWORD, SP_DEVICE_INTERFACE_DATA*);
+    typedef BOOL (__stdcall *IfDetail_t)(HDEVINFO, SP_DEVICE_INTERFACE_DATA*, SP_DEVICE_INTERFACE_DETAIL_DATA_W*, DWORD, DWORD*, void*);
+    typedef BOOL (__stdcall *Destroy_t)(HDEVINFO);
+    ClassDevs_t classDevs = sa ? (ClassDevs_t)GetProcAddress(sa, "SetupDiGetClassDevsW") : NULL;
+    EnumIf_t enumIf = sa ? (EnumIf_t)GetProcAddress(sa, "SetupDiEnumDeviceInterfaces") : NULL;
+    IfDetail_t ifDetail = sa ? (IfDetail_t)GetProcAddress(sa, "SetupDiGetDeviceInterfaceDetailW") : NULL;
+    Destroy_t destroy = sa ? (Destroy_t)GetProcAddress(sa, "SetupDiDestroyDeviceInfoList") : NULL;
+    if (getGuid && getAttr && getProd && classDevs && enumIf && ifDetail && destroy) {
+        GUID g; getGuid(&g);
+        HDEVINFO di = classDevs(&g, NULL, NULL, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (di != INVALID_HANDLE_VALUE) {
+            SP_DEVICE_INTERFACE_DATA ifd; ifd.cbSize = sizeof ifd;
+            for (DWORD k = 0; !found[0] && enumIf(di, NULL, &g, k, &ifd); k++) {
+                union { SP_DEVICE_INTERFACE_DETAIL_DATA_W d; char raw[1024]; } det;
+                det.d.cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
+                if (!ifDetail(di, &ifd, &det.d, sizeof det, NULL, NULL)) continue;
+                HANDLE h = CreateFileW(det.d.DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+                if (h == INVALID_HANDLE_VALUE) continue;
+                struct { ULONG size; USHORT vid, pid, ver; } at = { sizeof at, 0, 0, 0 };
+                if (getAttr(h, &at) && at.vid == caps->wMid && at.pid == caps->wPid) {
+                    wchar_t ps[128] = { 0 };
+                    if (getProd(h, ps, sizeof ps) && ps[0]) lstrcpynW(found, ps, 96);
+                }
+                CloseHandle(h);
+            }
+            destroy(di);
+        }
+    }
+    if (!found[0] && caps->wMid == 0x054C) {            /* Sony, if the HID name was not available */
+        static const struct { WORD pid; const wchar_t* n; } kSony[] = {
+            { 0x0CE6, L"DualSense Wireless Controller" }, { 0x0DF2, L"DualSense Edge Wireless Controller" },
+            { 0x05C4, L"DualShock 4 Wireless Controller" }, { 0x09CC, L"DualShock 4 Wireless Controller" },
+            { 0x0BA0, L"DualShock 4 USB Wireless Adaptor" } };
+        for (unsigned i = 0; i < sizeof kSony / sizeof kSony[0]; i++) if (kSony[i].pid == caps->wPid) lstrcpyW(found, kSony[i].n);
+    }
+    if (!found[0]) lstrcpynW(found, caps->szPname, 96);
+    if (nc < 8) { cache[nc].vid = caps->wMid; cache[nc].pid = caps->wPid; lstrcpyW(cache[nc].name, found); nc++; }
+    lstrcpynW(out, found, n);
+}
+
 static int JoyIsXInputTwin(const wchar_t* n) {
     wchar_t u[96]; lstrcpynW(u, n, 96); CharUpperW(u);
     return wcsstr(u, L"XBOX") || wcsstr(u, L"XINPUT");
@@ -293,8 +351,7 @@ static int PollJoystick(void) {
                 }
                 joyId = i;
                 sony = caps.wMid == 0x054C;
-                lstrcpynW(g_pad.name, caps.szPname, 80);
-                if (sony) lstrcatW(g_pad.name, L" (PlayStation)");
+                JoyFriendlyName(&caps, g_pad.name, 80);
                 break;
             }
             if (want == 0xFFFFFFFF) break;               /* automatic: one pass */
@@ -633,7 +690,7 @@ static void LFillPadDevices(void) {
         int on = joyGetPosEx(i, &ji) == JOYERR_NOERROR && joyGetDevCapsW(i, &caps, sizeof caps) == JOYERR_NOERROR;
         if (!on && g_cfg.padDev != 100 + (int)i) continue;
         if (on && anyX && JoyIsXInputTwin(caps.szPname) && g_cfg.padDev != 100 + (int)i) continue;
-        if (on) wsprintfW(s, L"%s (n.%u)", caps.szPname, i + 1);
+        if (on) { wchar_t fn[96]; JoyFriendlyName(&caps, fn, 96); wsprintfW(s, L"%s (n.%u)", fn, i + 1); }
         else wsprintfW(s, TR(L"Joypad n.%u (non collegato)", L"Gamepad #%u (not connected)"), i + 1);
         SendMessageW(L.padDev, CB_ADDSTRING, 0, (LPARAM)s);
         SendMessageW(L.padDev, CB_SETITEMDATA, n, 100 + i);
@@ -887,9 +944,9 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
                                   L"(ci vuole circa un minuto). Poi crea le colonne sonore intere e si chiude.\n\n"
                                   L"Se la cartella \"musica\" c'e' gia', viene conservata con il nome \"musica (vecchia N)\".\n\n"
                                   L"Continuare?",
-                                  L"The game starts in a window, without sound, and extracts the music into the \"musica\" folder "
+                                  L"The game starts in a window, without sound, and extracts the music into the \"music\" folder "
                                   L"(it takes about a minute). Then it builds the whole soundtracks and closes.\n\n"
-                                  L"If the \"musica\" folder already exists, it is kept as \"musica (vecchia N)\".\n\n"
+                                  L"If the music folder already exists, it is kept as \"music (old N)\".\n\n"
                                   L"Continue?"),
                             TR(L"Estrai musica", L"Extract music"), MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
             LReadControls();
@@ -1002,8 +1059,13 @@ static int RunLauncher(void) {
     }
     {
         char md[MAX_PATH], *q; GetModuleFileNameA(NULL, md, MAX_PATH);
-        q = strrchr(md, '\\'); strcpy(q ? q + 1 : md, "musica\\brani.txt");
-        int have = GetFileAttributesA(md) != INVALID_FILE_ATTRIBUTES;
+        q = strrchr(md, '\\'); if (q) q[1] = 0; else md[0] = 0;
+        int have = 0;
+        static const char* const kIdx[4] = { "musica\\brani.txt", "musica\\tracks.txt", "music\\tracks.txt", "music\\brani.txt" };
+        for (int v = 0; v < 4 && !have; v++) {
+            char f[MAX_PATH]; wsprintfA(f, "%s%s", md, kIdx[v]);
+            have = GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES;
+        }
         LMake(L"BUTTON", have ? TR(L"Estrai di nuovo la musica...", L"Extract the music again...")
                               : TR(L"Estrai la musica dal gioco...", L"Extract the music from the game..."),
               BS_PUSHBUTTON | WS_TABSTOP, S(250), S(149), S(210), S(26), ID_EXTRACT);

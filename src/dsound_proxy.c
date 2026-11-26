@@ -1027,7 +1027,7 @@ static void SxSaveWav(unsigned id) {
         WriteFile(f, g_sxBuf, len, &n, NULL);
         CloseHandle(f);
     }
-    wsprintfA(path, g_sxAuto ? "%s\\estrazione.txt" : "%s\\index.txt", g_sxDir);
+    wsprintfA(path, !g_sxAuto ? "%s\\index.txt" : g_lang ? "%s\\extraction.txt" : "%s\\estrazione.txt", g_sxDir);
     f = CreateFileA(path, FILE_APPEND_DATA, 0, NULL, OPEN_ALWAYS, 0, NULL);
     if (f != INVALID_HANDLE_VALUE) {
         char line[96];
@@ -1109,11 +1109,13 @@ static const unsigned char kSgSelezione[] = { 0x39, 0x35, 0x36, 0x37, 0x38 };
 static const unsigned char kSgTitoli[] = { 0xBE, 0xB9, 0xBB, 0xB9, 0xBB, 0xB9, 0xBA, 0xBE, 0xBD, 0xBD, 0xBD, 0xBC, 0xBF };
 static const unsigned char kSgFinale[] = { 0x32, 0x33, 0x33, 0x32, 0x33, 0x34, 0x35, 0x36, 0x56, 0x45, 0x42, 0x51, 0x52, 0x53, 0x41 };
 static const unsigned char kSgBreve[] = { 0xB2, 0xB7, 0xB6, 0xB2, 0xB3, 0xB4, 0xB5 };
-static const struct { const char* name; const unsigned char* ids; int n, loop; } kSongs[] = {
-    { "gara_diavola", kSgDiavola, sizeof kSgDiavola, 0 }, { "gara_capricciosa", kSgCapricciosa, sizeof kSgCapricciosa, 0 },
-    { "menu", kSgMenu, sizeof kSgMenu, 1 }, { "selezione", kSgSelezione, sizeof kSgSelezione, 1 },
-    { "titoli", kSgTitoli, sizeof kSgTitoli, -1 }, { "finale", kSgFinale, sizeof kSgFinale, -1 },
-    { "breve", kSgBreve, sizeof kSgBreve, -1 } };
+/* same order as kSongIt / kSongEn (music.c): the file names follow the launcher language */
+static const struct { const unsigned char* ids; int n, loop; } kSongs[] = {
+    { kSgDiavola, sizeof kSgDiavola, 0 }, { kSgCapricciosa, sizeof kSgCapricciosa, 0 },
+    { kSgMenu, sizeof kSgMenu, 1 }, { kSgSelezione, sizeof kSgSelezione, 1 },
+    { kSgTitoli, sizeof kSgTitoli, -1 }, { kSgFinale, sizeof kSgFinale, -1 },
+    { kSgBreve, sizeof kSgBreve, -1 } };
+#define SONG_FILE(si) (g_lang ? "track_" : "brano_"), (g_lang ? kSongEn[si] : kSongIt[si])
 
 static void SxWavHeader(HANDLE f, DWORD rate, DWORD bytes) {
     struct { char riff[4]; DWORD size; char wave[8]; DWORD fmtLen; WORD fmt, ch; DWORD rate, bps; WORD align, bits;
@@ -1156,7 +1158,7 @@ static void SxBuildSongs(void) {
         for (int k = 0; k < SX_TAPS; k++) kern[p][k] /= sum;
     }
     char path[MAX_PATH]; DWORD n;
-    wsprintfA(path, "%s\\brani.txt", g_sxDir);
+    wsprintfA(path, "%s\\%s", g_sxDir, g_lang ? "tracks.txt" : "brani.txt");
     HANDLE idx = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     const char* head = "# file  pezzo  inizio  durata   (frame a 48000 Hz) - generato dal DSOUND.dll\r\n"
                        "# file  piece  start   length   (48000 Hz frames) - made by DSOUND.dll; 'loop <file> <n>' = loop point\r\n";
@@ -1185,7 +1187,7 @@ static void SxBuildSongs(void) {
         if (!in) continue;
         start[kSongs[si].n] = total;
         DWORD outN = (DWORD)((unsigned long long)total * 48000 / 20833);
-        wsprintfA(path, "%s\\brano_%s.wav", g_sxDir, kSongs[si].name);
+        wsprintfA(path, "%s\\%s%s.wav", g_sxDir, SONG_FILE(si));
         HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
         if (f != INVALID_HANDLE_VALUE) {
             SxWavHeader(f, 48000, outN * 4);
@@ -1213,12 +1215,12 @@ static void SxBuildSongs(void) {
         for (int k = 0; k < kSongs[si].n; k++) {
             DWORD a = (DWORD)(((unsigned long long)start[k] * 48000 + 10416) / 20833);
             DWORD b = k + 1 < kSongs[si].n ? (DWORD)(((unsigned long long)start[k + 1] * 48000 + 10416) / 20833) : outN;
-            char line[96]; wsprintfA(line, "brano_%s.wav %02X %lu %lu\r\n", kSongs[si].name, kSongs[si].ids[k],
+            char line[96]; wsprintfA(line, "%s%s.wav %02X %lu %lu\r\n", SONG_FILE(si), kSongs[si].ids[k],
                                      (unsigned long)a, (unsigned long)(b - a));
             WriteFile(idx, line, lstrlenA(line), &n, NULL);
         }
         if (kSongs[si].loop >= 0) {
-            char line[96]; wsprintfA(line, "loop brano_%s.wav %d\r\n", kSongs[si].name, kSongs[si].loop);
+            char line[96]; wsprintfA(line, "loop %s%s.wav %d\r\n", SONG_FILE(si), kSongs[si].loop);
             WriteFile(idx, line, lstrlenA(line), &n, NULL);
         }
     }
@@ -1230,7 +1232,7 @@ static void SxWriteReadme(void) {
     wsprintfA(path, "%s\\LEGGIMI - README.txt", g_sxDir);
     HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return;
-    static const char t[] =
+    static const char it[] =
         "Musica di Radikal Bikers riprodotta dal DSOUND.dll invece che dal processore sonoro emulato.\r\n"
         "Estratta dal gioco con il pulsante \"Estrai musica\" del launcher.\r\n\r\n"
         "snd_XX.wav = frammento numero XX (esadecimale). La musica del gioco e' una catena di frammenti\r\n"
@@ -1239,22 +1241,25 @@ static void SxWriteReadme(void) {
         "Per sostituire un brano con una registrazione migliore (WAV o FLAC) mettila nella cartella\r\n"
         "sostituzioni con il nome del brano: gara_diavola (gare di Margherita e Diavola),\r\n"
         "gara_capricciosa, menu, selezione, titoli, finale, breve. Viene allineata da sola all'avvio;\r\n"
-        "l'esito e' in sostituzioni\\risultato.txt.\r\n\r\n"
+        "l'esito e' in sostituzioni\\risultato.txt. Vanno bene anche i nomi inglesi.\r\n\r\n"
         "Per tornare alla musica originale: radikalb_fix.ini, sezione [Audio], ExternalMusic=0\r\n"
-        "(oppure rinominare questa cartella). estrazione.txt = elenco di tutti i suoni estratti.\r\n\r\n"
-        "----------------------------------------------------------------------\r\n\r\n"
+        "(oppure rinominare questa cartella). estrazione.txt = elenco di tutti i suoni estratti.\r\n";
+    static const char en[] =
         "Radikal Bikers music played by DSOUND.dll instead of the emulated sound CPU.\r\n"
         "Extracted from the game with the launcher's \"Extract music\" button.\r\n\r\n"
         "snd_XX.wav = piece number XX (hexadecimal). The game's music is a chain of pieces on\r\n"
         "channel 0: the DLL joins them seamlessly, regardless of the game's hitches.\r\n"
-        "brano_*.wav + brani.txt = whole soundtracks, in the order the game plays the pieces.\r\n\r\n"
-        "To replace a soundtrack with a better recording (WAV or FLAC) put it in the sostituzioni\r\n"
-        "folder named after the soundtrack: gara_diavola (Margherita and Diavola races),\r\n"
-        "gara_capricciosa, menu, selezione, titoli, finale, breve. It is aligned automatically at\r\n"
-        "start-up; the result is in sostituzioni\\risultato.txt.\r\n\r\n"
+        "track_*.wav + tracks.txt = whole soundtracks, in the order the game plays the pieces.\r\n\r\n"
+        "To replace a soundtrack with a better recording (WAV or FLAC) put it in the replacements\r\n"
+        "folder named after the soundtrack: race_diavola (Margherita and Diavola races),\r\n"
+        "race_capricciosa, menu, selection, titles, ending, short. It is aligned automatically at\r\n"
+        "start-up; the result is in replacements\\result.txt. The Italian names work too.\r\n\r\n"
         "To go back to the original music: radikalb_fix.ini, section [Audio], ExternalMusic=0\r\n"
-        "(or rename this folder). estrazione.txt = list of every extracted sound.\r\n";
-    WriteFile(f, t, sizeof t - 1, &n, NULL);
+        "(or rename this folder). extraction.txt = list of every extracted sound.\r\n";
+    static const char sep[] = "\r\n----------------------------------------------------------------------\r\n\r\n";
+    WriteFile(f, g_lang ? en : it, (g_lang ? sizeof en : sizeof it) - 1, &n, NULL);
+    WriteFile(f, sep, sizeof sep - 1, &n, NULL);
+    WriteFile(f, g_lang ? it : en, (g_lang ? sizeof it : sizeof en) - 1, &n, NULL);
     CloseHandle(f);
 }
 
@@ -1266,7 +1271,7 @@ static void SxFinish(void) {
     wchar_t m[400];
     wsprintfW(m, TR(L"Estrazione completata: %d frammenti musicali e 7 brani interi nella cartella \"musica\".\n\n"
                     L"Il gioco ora si chiude: riavvialo per giocare con la musica esterna.",
-                    L"Extraction complete: %d music pieces and 7 whole soundtracks in the \"musica\" folder.\n\n"
+                    L"Extraction complete: %d music pieces and 7 whole soundtracks in the \"music\" folder.\n\n"
                     L"The game will now close: start it again to play with the external music."), g_sxKept);
     MessageBoxW(g_gameWnd, m, L"Radikal Bikers", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
     TerminateProcess(GetCurrentProcess(), 0);      /* at once: the emulator does not need to shut down */
@@ -1275,20 +1280,28 @@ static void SxFinish(void) {
 /* from the launcher: extract everything into <game>\musica (an existing folder is
    kept as "musica (vecchia N)") */
 static int SxStartAuto(void) {
-    char dir[MAX_PATH], old[MAX_PATH + 32], *p;
-    GetModuleFileNameA(NULL, dir, MAX_PATH);
-    p = strrchr(dir, '\\'); strcpy(p ? p + 1 : dir, "musica");
-    old[0] = 0;
-    if (GetFileAttributesA(dir) != INVALID_FILE_ATTRIBUTES)
+    char dir[MAX_PATH], base[MAX_PATH], old[MAX_PATH + 32], keep[MAX_PATH + 32], *p;
+    GetModuleFileNameA(NULL, base, MAX_PATH);
+    p = strrchr(base, '\\'); if (p) p[1] = 0; else base[0] = 0;
+    wsprintfA(dir, "%s%s", base, g_lang ? "music" : "musica");
+    keep[0] = 0;
+    for (int l = 0; l < 2; l++) {                    /* an existing music folder, in either language */
+        char cur[MAX_PATH];
+        wsprintfA(cur, "%s%s", base, l ? "music" : "musica");
+        if (GetFileAttributesA(cur) == INVALID_FILE_ATTRIBUTES) continue;
         for (int i = 1; i < 100; i++) {
-            wsprintfA(old, "%s (vecchia %d)", dir, i);
-            if (GetFileAttributesA(old) == INVALID_FILE_ATTRIBUTES) { if (!MoveFileA(dir, old)) old[0] = 0; break; }
+            wsprintfA(old, g_lang ? "%s (old %d)" : "%s (vecchia %d)", cur, i);
+            if (GetFileAttributesA(old) == INVALID_FILE_ATTRIBUTES) { if (MoveFileA(cur, old) && !keep[0]) lstrcpyA(keep, old); break; }
         }
+    }
     CreateDirectoryA(dir, NULL);
-    if (old[0]) {                                   /* the user's better recordings come along */
-        char from[MAX_PATH + 48], to[MAX_PATH + 16];
-        wsprintfA(from, "%s\\sostituzioni", old); wsprintfA(to, "%s\\sostituzioni", dir);
-        MoveFileA(from, to);
+    if (keep[0]) {                                  /* the user's better recordings come along (named in the current language) */
+        static const char* const kRep[2] = { "sostituzioni", "replacements" };
+        for (int d = 0; d < 2; d++) {
+            char from[MAX_PATH + 48], to[MAX_PATH + 16];
+            wsprintfA(from, "%s\\%s", keep, kRep[d]); wsprintfA(to, "%s\\%s", dir, kRep[g_lang ? 1 : 0]);
+            if (MoveFileA(from, to)) break;
+        }
     }
     if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES || !g_audStream) return 0;
     lstrcpynA(g_sxDir, dir, sizeof g_sxDir);
@@ -1327,8 +1340,15 @@ static LONGLONG AudGamePos(void) { return g_audWritten / 4 + *(volatile DWORD*)0
 
 static void InstallAudio(void) {
     char base[MAX_PATH], path[MAX_PATH], ini[MAX_PATH], *p;
-    /* RB_AUDIODUMP=<base>: test recording of everything written */
-    if (GetEnvironmentVariableA("RB_AUDIODUMP", base, sizeof base)) {
+    GetModuleFileNameA(NULL, ini, MAX_PATH);
+    p = strrchr(ini, '\\'); strcpy(p ? p + 1 : ini, "radikalb_fix.ini");
+    /* RB_AUDIODUMP=<base> or [Debug] AudioLog=1 in the ini (to send a report):
+       recording of the game's sound commands and audio, radikalb_audio.txt / .raw */
+    int dump = GetEnvironmentVariableA("RB_AUDIODUMP", base, sizeof base) != 0;
+    if (!dump && GetPrivateProfileIntA("Debug", "AudioLog", 0, ini)) {
+        lstrcpyA(base, ini); p = strrchr(base, '\\'); strcpy(p ? p + 1 : base, "radikalb_audio"); dump = 1;
+    }
+    if (dump) {
         wsprintfA(path, "%s.raw", base);
         g_audRaw = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
         wsprintfA(path, "%s.txt", base);
