@@ -570,6 +570,19 @@ static void ExtendSky(void) {
         i = j;
     }
     if (!nsky) return;
+    {   /* test (RB_SKYLOG=<file>): the background layers, when they change */
+        static HANDLE f = (HANDLE)-2; static unsigned lastSig;
+        if (f == (HANDLE)-2) { char p[MAX_PATH]; f = NULL; if (GetEnvironmentVariableA("RB_SKYLOG", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (f == INVALID_HANDLE_VALUE) f = NULL; }
+        if (f) {
+            unsigned sig = nsky * 2654435761u ^ (unsigned)(minx * 31 + maxx * 17 + miny * 7 + maxy);
+            for (unsigned p = 0; p < nsky; p++) sig = sig * 33 ^ (L[start[p] + 11] & 0x1ffffff);
+            if (sig != lastSig) {
+                char line[512]; DWORD w2; int len = wsprintfA(line, "%u n %u x %d..%d y %d..%d pal %u bases", GetTickCount(), nsky, minx, maxx, miny, maxy, L[start[0] + 10] & 0x7f);
+                for (unsigned p = 0; p < nsky && p < 12; p++) len += wsprintfA(line + len, " %x", L[start[p] + 11] & 0x1ffffff);
+                line[len++] = '\r'; line[len++] = '\n'; WriteFile(f, line, len, &w2, NULL); lastSig = sig;
+            }
+        }
+    }
     /* never repeat the boot test pattern (Gaelco colour bars) */
     for (unsigned p = 0; p < nsky; p++) {
         unsigned t = L[start[p] + 11] & 0x1ffffff;
@@ -578,6 +591,39 @@ static void ExtendSky(void) {
     int gw = maxx - minx, gh = maxy - miny;
     float hw = *PLANE_XMAX + 2.0f, hh = *PLANE_YMAX + 2.0f;
     if (gw < 128 || gh < 128) return;
+    {   /* The attract pictures (title, the bikers' silhouettes, the power-ups: palette 63,
+           exactly the 4:3 screen) are one picture, not a pattern: shown once, the sides
+           filled with the colour of their edge (black, or the green behind the bikers) */
+        int pic = minx == -288 && maxx == 288;
+        for (unsigned p = 0; p < nsky && pic; p++)
+            if ((L[start[p] + 10] & 0x7f) != 63 || (L[start[p] + 11] & 0x1ffffff) >> 12 < 0x1600) pic = 0;
+        if (pic) {
+            static unsigned tmp2[512 * 21 * 2];
+            unsigned add = 0; int ex = (int)hw + 2;
+            if (ex <= 288) return;
+            for (unsigned p = 0; p < nsky; p++) {
+                const unsigned* s = L + start[p];
+                for (int side = 0; side < 2; side++) {
+                    int tx0 = 99999, tx1 = -99999;
+                    for (unsigned k = 13; k < len[p]; k += 2) { int x = (short)(s[k] >> 16); if (x < tx0) tx0 = x; if (x > tx1) tx1 = x; }
+                    if (side == 0 ? tx0 != minx : tx1 != maxx) continue;
+                    if (n + add + len[p] > POLY_CAP || add + len[p] > sizeof(tmp2) / 4) break;
+                    unsigned* d = tmp2 + add; memcpy(d, s, len[p] * 4);
+                    float* h = (float*)d;
+                    float xe = side == 0 ? minx + 0.5f : maxx - 0.5f;     /* the edge column of the picture */
+                    h[9] += h[6] * xe; h[6] = 0.0f;
+                    for (unsigned k = 13; k < len[p]; k += 2) {
+                        int x = (short)(d[k] >> 16);
+                        int nx = side == 0 ? (x == tx0 ? -ex : minx) : (x == tx1 ? ex : maxx);
+                        d[k] = ((unsigned)nx << 16) | (d[k] & 0xFFFF);
+                    }
+                    add += len[p];
+                }
+            }
+            if (add) { memmove(L + add, L, n * 4); memcpy(L, tmp2, add * 4); *POLY_COUNT = n + add; }
+            return;
+        }
+    }
     /* how many copies are needed on each side */
     int nL = 0, nR = 0, nT = 0, nB = 0;
     while (nL < 6 && minx - nL * gw > -hw) nL++;

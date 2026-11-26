@@ -112,6 +112,43 @@ static void TexComputeUni(void) {
    smoothest picture with the blocks already chosen to its left and above. Taking the
    most frequent one in the tile gave some blocks a palette that makes them noise, and
    the enlarged pictures then had coloured specks. (Needs the palettes: g_texSnap.) */
+/* how badly palette Q's colours of the given indices follow from palette S's by an affine
+   colour transform: what is left over, for the spread of Q's colours (0 = exactly) */
+static double TexFitErr(const unsigned short* S, const unsigned short* Q, const int* idx, const double* w, int ni) {
+    double A[4][4], W = 0, err = 0, tot = 0;
+    memset(A, 0, sizeof A);
+    for (int k = 0; k < ni; k++) {
+        int s = S[idx[k]]; double x[4] = { (s >> 10) & 31, (s >> 5) & 31, s & 31, 1 };
+        for (int a = 0; a < 4; a++) for (int b2 = 0; b2 < 4; b2++) A[a][b2] += w[idx[k]] * x[a] * x[b2];
+        W += w[idx[k]];
+    }
+    for (int a = 0; a < 3; a++) A[a][a] += 1e-3 * W;
+    for (int ch = 0; ch < 3; ch++) {
+        double M[4][5], m = 0;
+        for (int a = 0; a < 4; a++) { for (int b2 = 0; b2 < 4; b2++) M[a][b2] = A[a][b2]; M[a][4] = 0; }
+        for (int k = 0; k < ni; k++) {
+            int s = S[idx[k]], q = Q[idx[k]]; double x[4] = { (s >> 10) & 31, (s >> 5) & 31, s & 31, 1 };
+            double y = (q >> (10 - 5 * ch)) & 31;
+            for (int a = 0; a < 4; a++) M[a][4] += w[idx[k]] * x[a] * y;
+            m += w[idx[k]] * y;
+        }
+        for (int a = 0; a < 4; a++) {
+            int pv = a; for (int r = a + 1; r < 4; r++) if (fabs(M[r][a]) > fabs(M[pv][a])) pv = r;
+            if (fabs(M[pv][a]) < 1e-12) continue;
+            if (pv != a) for (int cc = 0; cc < 5; cc++) { double tmp = M[a][cc]; M[a][cc] = M[pv][cc]; M[pv][cc] = tmp; }
+            for (int r = 0; r < 4; r++) if (r != a) { double f = M[r][a] / M[a][a]; for (int cc = a; cc < 5; cc++) M[r][cc] -= f * M[a][cc]; }
+        }
+        double B[4]; for (int a = 0; a < 4; a++) B[a] = fabs(M[a][a]) < 1e-12 ? 0 : M[a][4] / M[a][a];
+        m /= W > 0 ? W : 1;
+        for (int k = 0; k < ni; k++) {
+            int s = S[idx[k]], q = Q[idx[k]]; double x[4] = { (s >> 10) & 31, (s >> 5) & 31, s & 31, 1 };
+            double y = (q >> (10 - 5 * ch)) & 31, p = B[0] * x[0] + B[1] * x[1] + B[2] * x[2] + B[3];
+            err += w[idx[k]] * (y - p) * (y - p); tot += w[idx[k]] * (y - m) * (y - m);
+        }
+    }
+    return err / (tot + 0.25 * W);
+}
+
 static void TexChoosePrim(void) {
     static unsigned char col[256 * 256][3];                 /* the tile in the chosen palettes so far */
     for (int t = 0; t < 512; t++) {
@@ -222,6 +259,41 @@ static void TexChoosePrim(void) {
                     int ci = -1;
                     for (int i = 0; i < nc; i++) if (c[i] == pref[q]) ci = i;
                     if (ci >= 0 && (long long)cost_[ci] * 8 <= (long long)bestCost * 10) { best = c[ci]; break; }
+                }
+            }
+            if (nc > 1) {
+                /* Palettes unrelated to each other (several fonts, sprites sharing the texels):
+                   the renderer gives each its exact colours from the colour indices, so the
+                   enlarging just needs the picture with the most contrast (a dim version, e.g.
+                   dark green text on black, comes out with ragged edges). Only when the pick
+                   above is much dimmer than another palette that looks just as smooth for its
+                   contrast (not a garish one, which turns a texture into noise), and the others
+                   do not follow from it by a colour transform (tints: night, shade). */
+                long costOld = 0; double sdBest = 0; int cb = -1;
+                for (int ci = 0; ci < nc; ci++) if (c[ci] == best) { costOld = cost_[ci]; sdBest = sd_[ci]; cb = ci; }
+                unsigned char like[128]; double sdLike = 0; int bl = -1;
+                for (int ci = 0; ci < nc; ci++) {
+                    like[ci] = cb >= 0 && cost_[ci] < 0x0FFFFFFF && (long long)cost_[ci] * 4 <= (long long)costOld * 5 + 256;
+                    if (like[ci] && c[ci] == 0 && sd_[ci] > sdLike) { sdLike = sd_[ci]; bl = ci; }   /* palette 0: the lettering's (INSERT COINS, CREDITS, test screen) */
+                }
+                if (cb >= 0 && bl >= 0 && sdBest < sdLike * 0.35) {
+                    double hist[256]; int idx[256], ni = 0, unrelated = 0;
+                    memset(hist, 0, sizeof hist);
+                    for (int y = 0; y < 16; y++) {
+                        const unsigned short* row = TEX_ATLAS + ((ty + by + y) << 12) + tx + bx;
+                        for (int x = 0; x < 16; x++) hist[row[x] & 0xFF] += 1;
+                    }
+                    for (int i = 0; i < 256; i++) if (hist[i] > 0) idx[ni++] = i;
+                    if (ni >= 3 && ni <= 24 && TexFitErr(g_texSnap + best * 256, g_texSnap + c[bl] * 256, idx, hist, ni) > 0.15) unrelated = 1;   /* (lettering and sprites: few colours) */
+                    if (unrelated) {
+                        best = c[bl];
+                        int pref[3] = { g_texPrim[t][b], bx > 0 ? g_texPrim[t][b - 1] : -1, by > 0 ? g_texPrim[t][b - 16] : -1 };
+                        for (int q = 0; q < 3; q++) {
+                            int ci = -1;
+                            for (int i = 0; i < nc; i++) if (c[i] == pref[q]) ci = i;
+                            if (ci >= 0 && like[ci] && sd_[ci] >= sdLike * 0.85) { best = c[ci]; break; }
+                        }
+                    }
                 }
             }
             if (nc == 1) best = c[0];
