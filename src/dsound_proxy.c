@@ -26,6 +26,7 @@ static int g_lang;
 static HWND g_gameWnd;                    /* the game's main window */
 
 #include "music.c"
+#include "textures.c"
 
 typedef HRESULT (WINAPI *DirectSoundCreate_t)(const GUID*, LPVOID*, LPUNKNOWN);
 static DirectSoundCreate_t g_real_DirectSoundCreate = NULL;
@@ -910,6 +911,7 @@ static void __cdecl RenderWrapper(void) {
     PolyDump();
     PolyLog();
     ExtendSky();
+    if (g_texRepN) TexPending();
     ((void (__cdecl*)(void))RENDER_FUNC)();
     int n = g_bandN;
     void** dev = *(void***)0x0B5CB814u;
@@ -1649,6 +1651,8 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         CullSetCone();
         { char t[8]; g_cullTest = GetEnvironmentVariableA("RB_CULLTEST", t, sizeof t) > 0; }
         CullSetCone();
+        {   char ti[MAX_PATH], *tp; GetModuleFileNameA(NULL, ti, MAX_PATH);
+            tp = strrchr(ti, '\\'); strcpy(tp ? tp + 1 : ti, "radikalb_fix.ini"); InstallTextures(ti); }
         InstallCullHook();
         InstallDrawDistHook();
         InstallRiskyObjects();
