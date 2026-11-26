@@ -55,16 +55,17 @@ static int g_natHdOn, g_natHdK;
 static unsigned long long g_natXfHash[128];             /* palette contents the transforms were made for */
 static float g_natIdxW[128][256];                       /* how often each colour index is used with each painted palette */
 static int g_natFailed;
-/* test keys (while playing): F9 polygon growth, F10 index-mix pictures, F11 edge-on strips; each press toggles */
+/* test keys (while playing): F9 polygon growth, F10 index-mix pictures, F11 edge-on strips, F8 exact corners; each press toggles */
 static int g_natKeys;
 static void NatLog(const char* m);
 static void NatKeys(void) {
-    static SHORT prev[3]; static const int vk[3] = { VK_F9, VK_F10, VK_F11 };
-    for (int q = 0; q < 3; q++) {
+    static SHORT prev[4]; static const int vk[4] = { VK_F9, VK_F10, VK_F11, VK_F8 };
+    static int init; if (!init) { char e[16]; init = 1; if (GetEnvironmentVariableA("RB_KEYS", e, sizeof e)) g_natKeys = atoi(e); }
+    for (int q = 0; q < 4; q++) {
         SHORT st = GetAsyncKeyState(vk[q]);
         if ((st & 0x8000) && !(prev[q] & 0x8000)) {
             g_natKeys ^= 1 << q;
-            char m[80]; wsprintfA(m, "keys: growth %s, index mix %s, edge-on strips %s", g_natKeys & 1 ? "OFF" : "on", g_natKeys & 2 ? "OFF" : "on", g_natKeys & 4 ? "SHOWN" : "removed"); NatLog(m);
+            char m[120]; wsprintfA(m, "keys: growth %s, index mix %s, edge-on strips %s, exact corners %s", g_natKeys & 1 ? "OFF" : "on", g_natKeys & 2 ? "OFF" : "on", g_natKeys & 4 ? "SHOWN" : "removed", g_natKeys & 8 ? "OFF" : "on"); NatLog(m);
         }
         prev[q] = st;
     }
@@ -500,6 +501,84 @@ static void NatHdInit(void) {
     char m[96]; wsprintfA(m, "enlarged textures on the GPU: %dx, %d ms", k, (int)(GetTickCount() - t0)); NatLog(m);
 }
 
+/* Exact corners (like PGXP on the PlayStation). The game rounds the corners of its polygons to
+   whole units of its 576 x 432 screen, so near walls and models shake by up to half a unit as the
+   camera moves; but each polygon's texture planes are exact. A corner of a texture lands on a
+   whole texel: where the planes give that texel is where the corner really is. Only taken when
+   the texture is not squeezed there (else the whole texel is ambiguous) and every polygon using
+   that corner finds the same spot (a shared corner stays shared: no cracks). */
+#define NAT_CH 16384
+static struct { int key; unsigned gen; float sx, sy, x0, x1, y0, y1; int n, bad; } g_natCorner[NAT_CH];
+static unsigned g_natGen;
+static int NatCornerSlot(int key) {
+    unsigned hsh = (unsigned)key * 2654435761u >> 18;
+    for (int a = 0; a < 64; a++) {
+        int q = (hsh + a) & (NAT_CH - 1);
+        if (g_natCorner[q].gen != g_natGen) { g_natCorner[q].gen = g_natGen; g_natCorner[q].key = key; g_natCorner[q].n = 0; g_natCorner[q].bad = 0; g_natCorner[q].sx = g_natCorner[q].sy = 0; g_natCorner[q].x0 = g_natCorner[q].y0 = 1e9f; g_natCorner[q].x1 = g_natCorner[q].y1 = -1e9f; return q; }
+        if (g_natCorner[q].key == key) return q;
+    }
+    return -1;
+}
+/* the exact spot of corner (x, y) of the polygon with planes F, or 0 */
+static int NatExactCorner(const float* F, float x, float y, float* ox, float* oy) {
+    float o = F[3] * y + F[4] * x + F[8], o2 = F[3] * y + F[4] * (x + 1) + F[8], o3 = F[3] * (y + 1) + F[4] * x + F[8];
+    if (o <= 0 || o2 <= 0 || o3 <= 0) return 0;
+    float u = (F[5] * y + F[6] * x + F[9]) / o, v = (F[1] * y + F[2] * x + F[7]) / o;
+    float du = fabsf((F[5] * y + F[6] * (x + 1) + F[9]) / o2 - u) + fabsf((F[5] * (y + 1) + F[6] * x + F[9]) / o3 - u);
+    float dv = fabsf((F[1] * y + F[2] * (x + 1) + F[7]) / o2 - v) + fabsf((F[1] * (y + 1) + F[2] * x + F[7]) / o3 - v);
+    float d = du > dv ? du : dv;
+    if (d >= 0.7f) return 0;
+    float us = floorf(u + 0.5f), vs = floorf(v + 0.5f);
+    if (fabsf(u - us) > d * 0.75f + 0.02f || fabsf(v - vs) > d * 0.75f + 0.02f) return 0;
+    double a11 = F[6] - us * F[4], a12 = F[5] - us * F[3], b1 = us * F[8] - F[9];
+    double a21 = F[2] - vs * F[4], a22 = F[1] - vs * F[3], b2 = vs * F[8] - F[7];
+    double det = a11 * a22 - a12 * a21;
+    if (fabs(det) < 1e-12) return 0;
+    double px = (b1 * a22 - a12 * b2) / det, py = (a11 * b2 - a21 * b1) / det;
+    if (fabs(px - x) > 0.8 || fabs(py - y) > 0.8) return 0;
+    *ox = (float)px; *oy = (float)py; return 1;
+}
+static void NatCornersCollect(const unsigned* L, unsigned n) {
+    const float* F = (const float*)L; unsigned i = 0;
+    g_natGen++;
+    while (i + 13 < n) {
+        unsigned j = i + 13;
+        int solid = F[i] > 0 && (L[i + 10] & 0x7f) != 0x7f;
+        for (;;) {
+            if (j >= n) return;
+            unsigned wv = L[j]; j += 2;
+            if (solid) {
+                int x = (short)(wv >> 16), y = (int)((wv & 0x3fff) << 18) >> 18;
+                int q = NatCornerSlot((x & 0xFFFF) << 16 | (y & 0xFFFF));
+                if (q >= 0) {
+                    float px, py;
+                    if (NatExactCorner(F + i, (float)x, (float)y, &px, &py)) {
+                        g_natCorner[q].sx += px; g_natCorner[q].sy += py; g_natCorner[q].n++;
+                        if (px < g_natCorner[q].x0) g_natCorner[q].x0 = px; if (px > g_natCorner[q].x1) g_natCorner[q].x1 = px;
+                        if (py < g_natCorner[q].y0) g_natCorner[q].y0 = py; if (py > g_natCorner[q].y1) g_natCorner[q].y1 = py;
+                    } else g_natCorner[q].bad = 1;
+                }
+            }
+            if (((wv >> 1) ^ wv) & 0x4000) break;
+        }
+        i = j;
+    }
+}
+static void NatCornerAdjust(float* x, float* y) {
+    int key = ((int)*x & 0xFFFF) << 16 | ((int)*y & 0xFFFF);
+    unsigned hsh = (unsigned)key * 2654435761u >> 18;
+    for (int a = 0; a < 64; a++) {
+        int q = (hsh + a) & (NAT_CH - 1);
+        if (g_natCorner[q].gen != g_natGen) return;
+        if (g_natCorner[q].key == key) {
+            if (!g_natCorner[q].bad && g_natCorner[q].n > 0 && g_natCorner[q].x1 - g_natCorner[q].x0 < 0.15f && g_natCorner[q].y1 - g_natCorner[q].y0 < 0.15f) {
+                *x = g_natCorner[q].sx / g_natCorner[q].n; *y = g_natCorner[q].sy / g_natCorner[q].n;
+            }
+            return;
+        }
+    }
+}
+
 /* the frame: instead of the emulator's renderer (RENDER_FUNC) */
 static int NatFrame(void) {
     if (g_natFailed) return 0;
@@ -557,6 +636,8 @@ static int NatFrame(void) {
     unsigned np = 0, nv = 0, nr = 0;
     float s = *SCALE_X, xmax = *PLANE_XMAX, ymax = *PLANE_YMAX;
     if (n > POLY_CAP) n = 0;
+    int exact = !(g_natKeys & 8);
+    if (exact) NatCornersCollect(L, n);
     while (i + 13 < n && np < NAT_MAXPOLY) {
         unsigned j = i + 13, k = 0; float vx[64], vy[64];
         for (;;) {
@@ -566,6 +647,7 @@ static int NatFrame(void) {
             if (((wv >> 1) ^ wv) & 0x4000) break;
         }
         if (i >= n) break;
+        if (exact && F[i] > 0 && (L[i + 10] & 0x7f) != 0x7f) for (unsigned c = 0; c < k; c++) NatCornerAdjust(&vx[c], &vy[c]);
         if (k >= 3 && nv + (k - 2) * 3 <= NAT_MAXVERT) {
             NatPoly* q = &P[np];
             q->a[0] = F[i + 1]; q->a[1] = F[i + 2]; q->a[2] = F[i + 3]; q->a[3] = F[i + 4];
