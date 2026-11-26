@@ -1172,7 +1172,7 @@ static HWND WINAPI HookCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR name, DWORD 
 
 static void ApplySettings(void) {
     g_aspect = kAspect[g_cfg.aspect];
-    g_musGain = g_cfg.musVol * 256 / 100;          /* external music volume chosen in the launcher */
+    g_musGain = g_cfg.musVol * 410 / 100;          /* external music volume chosen in the launcher (100 % = 1.6x, see MusInit) */
     *G_STEER_MODE = g_cfg.steer ? 1 : 0;
     *G_WINDOWED = g_cfg.windowed ? 1 : 0;
     *G_FULLSCREEN = g_cfg.windowed ? 0 : 1;

@@ -83,7 +83,7 @@ static LONGLONG g_musWrittenF, g_musPlayedF; static DWORD g_musLastPlay; static 
 static int g_musWaiting; static DWORD g_musWaitStart;   /* waiting at a piece end for the next command */
 static LONGLONG g_musCurCmd, g_musNextCmd; /* sound CPU audio position (20833 Hz frames) of the commands */
 static DWORD g_musNextAt;                 /* frame of the current piece where the next one starts */
-static int g_musGain = 256;               /* music volume, 256 = 100 % */
+static int g_musGain = 410;               /* music gain, 256 = as extracted (100 % = 410, see MusInit) */
 static volatile int g_musChanVol = 0x7C;  /* the game's volume for the music channel (0x7C = normal) */
 static LONGLONG (*g_musGamePos)(void);    /* sound CPU audio position now (set by dsound_proxy.c) */
 /* joins: the pieces were cut at the bar line, so the waveform jumps there (a click).
@@ -1068,7 +1068,9 @@ static void MusInit(const char* ini) {
     int vol = GetPrivateProfileIntA("Audio", "MusicVolume", 100, ini);   /* percent */
     if (vol < 0) vol = 0;
     if (vol > 200) vol = 200;
-    g_musGain = vol * 256 / 100;
+    /* measured in races with the game's own music: inside its mix the music is about
+       1.6x (+4 dB) louder than the extracted pieces, so 100 % here is 1.6x */
+    g_musGain = vol * 410 / 100;
     {   /* the launcher's language (it sets g_lang again later): needed here for the names */
         char lang[16];
         GetPrivateProfileStringA("Launcher", "Language", "auto", lang, sizeof lang, ini);
