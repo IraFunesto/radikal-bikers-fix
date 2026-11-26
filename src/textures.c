@@ -177,6 +177,22 @@ static void TexChoosePrim(void) {
                         if (y == 0 && by > 0) { const unsigned char* q = col[(by - 1) * 256 + bx + x]; cost += 2 * (abs(r - q[0]) + abs(g - q[1]) + abs(bl - q[2])); }
                     }
                 }
+                {   /* a palette that turns different colour indices into the same colour (e.g. all
+                       white) looks perfectly smooth but has lost the picture: never that one */
+                    unsigned char seenI[256]; int nI = 0; unsigned short seenC[256]; int nC = 0;
+                    memset(seenI, 0, sizeof seenI);
+                    for (int y = 0; y < 16; y++) {
+                        const unsigned short* row = TEX_ATLAS + ((ty + by + y) << 12) + tx + bx;
+                        for (int x = 0; x < 16; x++) {
+                            int i = row[x] & 0xFF; if (seenI[i]) continue;
+                            seenI[i] = 1; nI++;
+                            unsigned short v = P[i] & 0x7FFF; int k2 = 0;
+                            while (k2 < nC && seenC[k2] != v) k2++;
+                            if (k2 == nC) seenC[nC++] = v;
+                        }
+                    }
+                    if (nI >= 2 && (nC == 1 || nC * 3 < nI)) cost = 0x0FFFFFFF;
+                }
                 cost_[ci] = cost;
                 if (bestCost < 0 || cost < bestCost) { bestCost = cost; best = c[ci]; }
             }
@@ -187,7 +203,7 @@ static void TexChoosePrim(void) {
                 for (int q = 0; q < 3; q++) {
                     int ci = -1;
                     for (int i = 0; i < nc; i++) if (c[i] == pref[q]) ci = i;
-                    if (ci >= 0 && cost_[ci] * 8 <= bestCost * 10) { best = c[ci]; break; }
+                    if (ci >= 0 && (long long)cost_[ci] * 8 <= (long long)bestCost * 10) { best = c[ci]; break; }
                 }
             }
             if (nc == 1) best = c[0];

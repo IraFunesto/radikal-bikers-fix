@@ -104,7 +104,8 @@ static const char g_natHlsl[] =
 "    uint tile = ((uint)wv >> 8) * 16 + ((uint)wu >> 8);\n"
 "    if (hdOn != 0 && tiles[tile] != 0) {\n"
 /* the enlarged picture of the tile (its texel centres line up with the original's) */
-"        float4 h = hd.Sample(lin, float3((wu - (tile & 15) * 256) / 256, (wv - (tile >> 4) * 256) / 256, tile));\n"
+/* each slice has a border of 1/34 of its size taken from the neighbouring tiles: no seam at the tile edges */
+"        float4 h = hd.Sample(lin, float3(1.0 / 34 + (wu - (tile & 15) * 256) / 256 * (32.0 / 34), 1.0 / 34 + (wv - (tile >> 4) * 256) / 256 * (32.0 / 34), tile));\n"
 "        a = h.a;\n"
 "        uint sp = prim.Load(int3((uint)wu >> 4, (uint)wv >> 4, 0));\n"
 "        float3 r = lerp(lerp(resid(ix, iy, pal), resid(ix + 1, iy, pal), fx), lerp(resid(ix, iy + 1, pal), resid(ix + 1, iy + 1, pal), fx), fy);\n"
@@ -298,21 +299,36 @@ static void NatHdInit(void) {
     { char m[96]; int nc = 0; for (int t = 0; t < 512; t++) nc += g_texComp[t].px != NULL; wsprintfA(m, "pictures %d, scale %d, started %d total %d done %d boot %d", nc, k, (int)g_texCompStarted, (int)g_texCompTotal, (int)g_texCompDone, (int)g_texCompBootDone); NatLog(m); }
     if (!k) return;
     /* with smaller versions for the distance (mipmaps): no shimmering far away */
-    UINT mips = 1; while ((256u * k) >> mips) mips++;
-    D3D11_TEXTURE2D_DESC td = { (UINT)(256 * k), (UINT)(256 * k), mips, 512, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT,
+    const int W = 256 * k, G = 8 * k, S = W + 2 * G;     /* slice = tile + border of the neighbours */
+    UINT mips = 1; while ((UINT)S >> mips) mips++;
+    D3D11_TEXTURE2D_DESC td = { (UINT)S, (UINT)S, mips, 512, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT,
                                 D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, D3D11_RESOURCE_MISC_GENERATE_MIPS };
     if (FAILED(ID3D11Device_CreateTexture2D(g_natDev, &td, NULL, &g_natHd))) { NatLog("no memory for the enlarged textures"); return; }
     ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_natHd, NULL, &g_natHdSrv);
     static unsigned has[512];
-    for (int t = 0; t < 512; t++) {
-        TexImg* c = &g_texComp[t];
-        if (!c->px) continue;
-        if (c->k == k && c->h == TexKey(g_texTileHash[t], TEX_COMPOSITE)) {
-            ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natHd, (UINT)t * mips, NULL, c->px, 256 * k * 4, 0);
-            has[t] = 1;
+    for (int t = 0; t < 512; t++) has[t] = g_texComp[t].px && g_texComp[t].k == k && g_texComp[t].h == TexKey(g_texTileHash[t], TEX_COMPOSITE);
+    unsigned* sl = (unsigned*)malloc((size_t)S * S * 4);
+    for (int t = 0; t < 512 && sl; t++) {
+        if (!has[t]) continue;
+        int tx = t & 15, ty = t >> 4;
+        for (int y = 0; y < S; y++) {
+            int ly = y - G, dy = ly < 0 ? -1 : ly >= W ? 1 : 0;
+            for (int x = 0; x < S; x++) {
+                int lx = x - G, dx = lx < 0 ? -1 : lx >= W ? 1 : 0;
+                int nx = tx + dx, ny = ty + dy, n = nx >= 0 && nx < 16 && ny >= 0 && ny < 32 ? ny * 16 + nx : -1;
+                const unsigned* px;
+                if (n >= 0 && has[n]) px = g_texComp[n].px + (ly - dy * W) * W + (lx - dx * W);
+                else {                                       /* no neighbour: its own edge */
+                    int cx = lx < 0 ? 0 : lx >= W ? W - 1 : lx, cy = ly < 0 ? 0 : ly >= W ? W - 1 : ly;
+                    px = g_texComp[t].px + cy * W + cx;
+                }
+                sl[y * S + x] = *px;
+            }
         }
-        free(c->px); c->px = NULL;                       /* on the GPU now */
+        ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natHd, (UINT)t * mips, NULL, sl, S * 4, 0);
     }
+    free(sl);
+    for (int t = 0; t < 512; t++) { free(g_texComp[t].px); g_texComp[t].px = NULL; }   /* on the GPU now */
     ID3D11DeviceContext_GenerateMips(g_natCtx, g_natHdSrv);
     D3D11_BUFFER_DESC bd = { 512 * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4 };
     D3D11_SUBRESOURCE_DATA sd0 = { has, 0, 0 };
