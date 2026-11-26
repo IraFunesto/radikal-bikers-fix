@@ -593,7 +593,8 @@ static int NatFrame(void) {
             static int exp0 = -1;
             if (exp0 < 0) { char e[16]; exp0 = GetEnvironmentVariableA("RB_EXP", e, sizeof e) ? atoi(e) : 0; }
             int exp_ = exp0 ^ (g_natKeys & 1) ^ ((g_natKeys >> 1) & 2);   /* bit 0: no growth, bit 1: keep edge-on strips */
-            if (!(exp_ & 2) && mode == 0 && k <= 64) {
+            int squeezed = 0;
+            if (mode == 0 && k <= 64) {
                 /* A strip of a model seen exactly edge-on (e.g. the fold between the upper and
                    lower half of a face): a few units thin, with a big piece of texture squeezed
                    across it. At the arcade's resolution it is a pixel; enlarged it shows as a
@@ -614,10 +615,13 @@ static int NatFrame(void) {
                     float u0, v0, ua, va, ub, vb;
                     NAT_UV(cx, cy, u0, v0); NAT_UV(cx + ldx, cy + ldy, ua, va); NAT_UV(cx - ldy, cy + ldx, ub, vb);
                     float along = sqrtf((ua - u0) * (ua - u0) + (va - v0) * (va - v0)), across = sqrtf((ub - u0) * (ub - u0) + (vb - v0) * (vb - v0));
-                    if (across > 6 * (along > 0.3f ? along : 0.3f) && across * thick > 8 && F[i] < 3000 && maxl < 200) { i = j; continue; }
+                    if (across > 6 * (along > 0.3f ? along : 0.3f)) {
+                        squeezed = 1;                    /* never grown (that would make a hairline fold a visible line) */
+                        if (!(exp_ & 2) && F[i] < 3000 && maxl < 200) { i = j; continue; }
+                    }
                 }
             }
-            if (!(exp_ & 1) && mode == 0 && k <= 64) {
+            if (!(exp_ & 1) && !squeezed && mode == 0 && k <= 64) {
                 /* The game rounds corners to whole units of its 576 x 432 screen, so two
                    pieces that should meet (the two halves of a face) can leave a crack of up
                    to a unit; enlarged that shows as a line of what is behind. Each solid 3D
