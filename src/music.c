@@ -84,6 +84,7 @@ static int g_musWaiting; static DWORD g_musWaitStart;   /* waiting at a piece en
 static LONGLONG g_musCurCmd, g_musNextCmd; /* sound CPU audio position (20833 Hz frames) of the commands */
 static DWORD g_musNextAt;                 /* frame of the current piece where the next one starts */
 static int g_musGain = 256;               /* music volume, 256 = 100 % */
+static volatile int g_musChanVol = 0x7C;  /* the game's volume for the music channel (0x7C = normal) */
 static LONGLONG (*g_musGamePos)(void);    /* sound CPU audio position now (set by dsound_proxy.c) */
 /* joins: the pieces were cut at the bar line, so the waveform jumps there (a click).
    The jump is taken out over the first MUS_SMOOTH frames of the next piece. */
@@ -698,6 +699,8 @@ static int MusCursors(DWORD* play, DWORD* wcur) {
    (fewer when waiting at a piece end for the next command) */
 static DWORD MusRender(short* dst, DWORD n, int paused) {
     DWORD done = 0;
+    /* launcher volume x the game's own volume for the music channel (fades, see CmdDone) */
+    int gain = g_musGain * g_musChanVol / 0x7C;
     while (done < n) {
         if (paused || g_musCur < 0) { memset(dst + done * 2, 0, (n - done) * 4); g_musLast[0] = g_musLast[1] = 0; g_musStepLeft = 0; return n; }
         MusPiece* m = &g_mus[g_musCur];
@@ -715,7 +718,7 @@ static DWORD MusRender(short* dst, DWORD n, int paused) {
                 }
                 if (!seamless && g_mus[g_musCur].frames) {
                     for (int c = 0; c < 2; c++)
-                        g_musStep[c] = g_musLast[c] - (g_mus[g_musCur].pcm[c] * g_musGain >> 8);
+                        g_musStep[c] = g_musLast[c] - (g_mus[g_musCur].pcm[c] * gain >> 8);
                     g_musStepLeft = MUS_SMOOTH;
                 }
                 continue;
@@ -732,11 +735,11 @@ static DWORD MusRender(short* dst, DWORD n, int paused) {
         }
         DWORD k = endAt - g_musCurPos;
         if (k > n - done) k = n - done;
-        if (g_musGain == 256) memcpy(dst + done * 2, m->pcm + g_musCurPos * 2, k * 4);
+        if (gain == 256) memcpy(dst + done * 2, m->pcm + g_musCurPos * 2, k * 4);
         else {
             const short* sp = m->pcm + g_musCurPos * 2; short* dp = dst + done * 2;
             for (DWORD i = 0; i < k * 2; i++) {
-                int v = sp[i] * g_musGain >> 8;
+                int v = sp[i] * gain >> 8;
                 dp[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
             }
         }
@@ -991,7 +994,15 @@ static void CmdDone(void (*fwd)(unsigned)) {          /* a whole, valid command 
     g_musFFRun = 0;
     if (m[0] == 0x20 && m[2] == 0xFF && g_musOn && MusHave(m[1]) && MusStart()) {
         for (int i = 0; i < 7; i++) fwd(i == 5 ? 0 : m[i]);   /* volume 0 on the sound CPU */
+        g_musChanVol = m[5];
         MusPlay(m[1]);
+        return;
+    }
+    /* volume of the music channel ("80 vv 7F": fades at the end of a race, back to normal
+       on the score table): ours follows it, the sound CPU's music stays silent */
+    if (m[0] == 0x80 && g_musOn && g_musBuf) {
+        g_musChanVol = m[1] > 0x7F ? 0x7F : m[1];
+        fwd(m[0]); fwd(0); fwd(m[2]);
         return;
     }
     /* something else started on the music channel (a sound we do not play): it takes
