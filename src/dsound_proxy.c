@@ -88,6 +88,9 @@ static void SetNearThreshold(int t) {
 }
 
 float g_cullScale = 1.0f;   /* object view-cone widening, see CullStub */
+float g_cullK = 1.0f, g_cullC = 1.0f;   /* cone used by CullStub: |x| <= K z + C r */
+static int g_cullTest;      /* test: RB_CULLTEST=<file> */
+static void CullSetCone(void);
 float g_aspect = 0.0f;      /* picture aspect chosen in the launcher, 0 = same as the screen */
 float g_offX, g_offY;       /* picture offset inside the screen (centred) */
 typedef struct { LONG x1, y1, x2, y2; } BandRect;
@@ -159,6 +162,7 @@ static DWORD WINAPI FixThread(LPVOID unused) {
                 if (t < 8) t = 8;
                 SetNearThreshold(t);
                 g_cullScale = hw > 288.0f ? hw / 288.0f : 1.0f;
+                CullSetCone();
             }
         }
         ForceFullDetail();
@@ -360,8 +364,12 @@ static void WidenXClamp(void) {
  * view-space position lies outside the 4:3 cone: x > z + r or x < -(z + r)
  * (r = bounding radius; x is pre-scaled so the 4:3 edge is the 45-degree line).
  * On wider screens that drops objects -- e.g. the statue in the square -- that
- * are fully visible in the extra side area. Widen the cone by hw/288 by scaling
- * the (z + r) bound the DSP builds at 0x408602.
+ * are fully visible in the extra side area. The bound the DSP builds at
+ * 0x408602 is replaced by K z + C r, K = hw/288 (the side edge of the wider
+ * picture). C is much larger than K: an object whose sphere touches a slanted edge
+ * reaches past it by r * sqrt(1 + K^2), and the radius the game gives some
+ * objects is smaller than their real size, so those popped in at the sides in
+ * curves (worst at 32:9). See CullSetCone.
  */
 #define CULL_HOOK_ADDR  0x00408602
 #define CULL_HOOK_RET   0x00408610
@@ -381,10 +389,14 @@ __asm__(
     "    fsts _g_cz\n"
     "    fldz\n"
     "    fcomip %st(1), %st\n"         /* 0 < z ? (centre in front of the camera) */
-    "    fadd %st(1), %st\n"           /* z + r (flags kept) */
     "    jae 1f\n"                     /* centre at/behind the camera: keep the stock cone */
-    "    fmuls _g_cullScale\n"
-    "1:  fstps 0x490024\n"
+    "    fmuls _g_cullK\n"             /* K z */
+    "    fld %st(1)\n"
+    "    fmuls _g_cullC\n"             /* C r */
+    "    faddp\n"
+    "    jmp 2f\n"
+    "1:  fadd %st(1), %st\n"           /* z + r */
+    "2:  fstps 0x490024\n"
     /* KNOWN ISSUE (to fix in the DSP): with the camera inside a huge object's
      * sphere (e.g. a building block near the bushes, z 118 r 3821) some of its
      * polygons behind the camera come out badly projected and show a wrong
@@ -657,13 +669,80 @@ static int g_riskOpen;
 unsigned g_acceptRet = 0x0040875B;
 static unsigned g_riskyDropped;            /* test counter */
 
+/* C: measured in races at 21:9 and 32:9, objects drawn on the picture needed up
+   to C = 12 (a sphere alone needs sqrt(1 + K^2) = 2.0 / 2.8); 16 lets them all in,
+   and costs only a handful of extra objects per frame (at most 17 seen) */
+static float g_cullCNormal = 16.0f;
+static void CullSetCone(void) {
+    if (g_cullTest) { g_cullK = g_cullC = 60.0f; return; }   /* let everything in front through, see CullTestScan */
+    g_cullK = g_cullScale; g_cullC = g_cullCNormal;
+}
+
+/* test (RB_CULLTEST=<file>): with the cone wide open, objects the normal cone
+   (K = hw/288, C = given) would have dropped are noted; before drawing, those
+   with a polygon on the picture are written out with the C they would need */
+#define XT_MAX 256
+static unsigned g_xtStart[XT_MAX], g_xtEnd[XT_MAX], g_xtN; static int g_xtOpen;
+static float g_xtX[XT_MAX], g_xtZ[XT_MAX], g_xtR[XT_MAX];
+
 void __cdecl CullSeen(void) {             /* a new object is being tested: the previous one ended */
     if (g_riskOpen) { g_riskEnd[g_riskN - 1] = *POLY_COUNT; g_riskOpen = 0; }
+    if (g_xtOpen) { g_xtEnd[g_xtN - 1] = *POLY_COUNT; g_xtOpen = 0; }
+}
+
+static void CullTestNote(void) {
+    float x = *(volatile float*)0x499004, k = g_cullScale;
+    if (g_cz > 0.0f && fabsf(x) > k * g_cz + g_cullCNormal * g_cr && g_xtN < XT_MAX) {
+        g_xtStart[g_xtN] = *POLY_COUNT; g_xtEnd[g_xtN] = 0xFFFFFFFF;
+        g_xtX[g_xtN] = x; g_xtZ[g_xtN] = g_cz; g_xtR[g_xtN] = g_cr; g_xtN++; g_xtOpen = 1;
+    }
+}
+
+static void CullTestScan(void) {
+    static HANDLE f = (HANDLE)-2; static unsigned frame;
+    if (f == (HANDLE)-2) {
+        char p[MAX_PATH]; f = NULL;
+        if (GetEnvironmentVariableA("RB_CULLTEST", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f == INVALID_HANDLE_VALUE) f = NULL;
+    }
+    unsigned nx = g_xtN; g_xtN = 0; g_xtOpen = 0;
+    if (!f) return;
+    frame++;
+    unsigned n = *POLY_COUNT; unsigned* L = POLY_LIST;
+    if (n > POLY_CAP) return;
+    int hw = (int)*PLANE_XMAX, hh = (int)*PLANE_YMAX, vis = 0;
+    for (unsigned o = 0; o < nx; o++) {
+        unsigned i = g_xtStart[o], e = g_xtEnd[o] < n ? g_xtEnd[o] : n, polys = 0, on = 0;
+        while (i + 13 < e) {
+            unsigned j = i + 13; int x0 = 99999, x1 = -99999, y0 = 99999, y1 = -99999;
+            for (;;) {
+                if (j >= e) break;
+                unsigned w = L[j]; j += 2;
+                int x = (short)(w >> 16), y = (int)((w & 0x3fff) << 18) >> 18;
+                if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+                if (((w >> 1) ^ w) & 0x4000) break;
+            }
+            polys++;
+            if (x1 > x0 && x1 > -hw && x0 < hw && y1 > -hh && y0 < hh) on++;
+            i = j;
+        }
+        if (on) {
+            char line[160]; DWORD w2; vis++;
+            float k = g_cullScale, need = (fabsf(g_xtX[o]) - k * g_xtZ[o]) / g_xtR[o];
+            int len = wsprintfA(line, "f%u x %d z %d r %d need C %d.%02d (sqrt %d.%02d) polys %u on %u\r\n", frame,
+                                (int)g_xtX[o], (int)g_xtZ[o], (int)g_xtR[o], (int)need, (int)(need * 100) % 100,
+                                (int)sqrtf(1 + k * k), (int)(sqrtf(1 + k * k) * 100) % 100, polys, on);
+            WriteFile(f, line, len, &w2, NULL);
+        }
+    }
+    if (!(frame % 60)) { char line[64]; DWORD w2; int len = wsprintfA(line, "f%u extra objects %u (on screen %d)\r\n", frame, nx, vis); WriteFile(f, line, len, &w2, NULL); }
 }
 
 void __cdecl ObjectAccepted(void) {
     unsigned at = *POLY_COUNT;
     if (g_riskOpen) { g_riskEnd[g_riskN - 1] = at; g_riskOpen = 0; }   /* the previous risky object ends here */
+    if (g_xtOpen) { g_xtEnd[g_xtN - 1] = at; g_xtOpen = 0; }
+    if (g_cullTest) CullTestNote();
     if (g_cz <= g_cr && g_riskN < RISKY_MAX) {               /* the camera is inside its bounding sphere */
         g_riskStart[g_riskN] = at; g_riskEnd[g_riskN] = 0xFFFFFFFF; g_riskN++; g_riskOpen = 1;
     }
@@ -825,6 +904,7 @@ static void PolyDump(void) {
 
 static void __cdecl RenderWrapper(void) {
     SxTick();
+    if (g_cullTest) CullTestScan();
     DropRiskyPolys();
     DropBrokenPolys();
     PolyDump();
@@ -1566,6 +1646,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
 #ifdef LIVE_PATCH
         g_cullScale = *PLANE_XMAX > 288.0f ? *PLANE_XMAX / 288.0f : 1.0f;
 #endif
+        CullSetCone();
+        { char t[8]; g_cullTest = GetEnvironmentVariableA("RB_CULLTEST", t, sizeof t) > 0; }
+        CullSetCone();
         InstallCullHook();
         InstallDrawDistHook();
         InstallRiskyObjects();
