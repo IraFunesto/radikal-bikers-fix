@@ -903,6 +903,8 @@ static void PolyDump(void) {
     }
 }
 
+#include "native.c"
+
 static void __cdecl RenderWrapper(void) {
     SxTick();
     if (g_cullTest) CullTestScan();
@@ -915,7 +917,8 @@ static void __cdecl RenderWrapper(void) {
     TexPalWatch();
     TexMapTick();
     TexExtractTick();
-    ((void (__cdecl*)(void))RENDER_FUNC)();
+    if (g_natOn) NatHookPresent();
+    if (!(g_natOn && NatFrame())) ((void (__cdecl*)(void))RENDER_FUNC)();   /* our renderer, or the emulator's */
     int n = g_bandN;
     void** dev = *(void***)0x0B5CB814u;
     if (n && dev) {                              /* IDirect3DDevice8::Clear(target) on the bands */
@@ -1657,6 +1660,11 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         {   char ti[MAX_PATH], *tp; GetModuleFileNameA(NULL, ti, MAX_PATH);
             tp = strrchr(ti, '\\'); strcpy(tp ? tp + 1 : ti, "radikalb_fix.ini"); InstallTextures(ti); }
         InstallCullHook();
+        {   char ni[MAX_PATH], *np, v[16]; GetModuleFileNameA(NULL, ni, MAX_PATH);
+            np = strrchr(ni, 92); strcpy(np ? np + 1 : ni, "radikalb_fix.ini");
+            GetPrivateProfileStringA("Video", "Renderer", "original", v, sizeof v, ni);
+            g_natOn = !lstrcmpiA(v, "native");
+            if (GetEnvironmentVariableA("RB_NATIVE", v, sizeof v)) g_natOn = v[0] == '1'; }
         InstallDrawDistHook();
         InstallRiskyObjects();
 #ifdef LIVE_PATCH

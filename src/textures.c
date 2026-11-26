@@ -52,7 +52,7 @@ static TexRep* g_texRep; static int g_texRepN;                       /* replacem
 static IWICImagingFactory* g_wic;
 static unsigned g_texRepUsed; static int g_texLastImg, g_texLastComp, g_texLastNone;   /* test counters */
 
-typedef struct { unsigned long long h, fam; int k; unsigned short* px; unsigned used; } TexImg;   /* decoded replacement (A1R5G5B5, 256k x 256k) */
+typedef struct { unsigned long long h, fam; int k; unsigned* px; unsigned used; } TexImg;   /* decoded replacement (A8R8G8B8, 256k x 256k) */
 /* palette contents: some palettes change (fades, lights) and the variants follow them */
 static unsigned long long TexPalHash(const unsigned short* P) {
     unsigned long long h = 1469598103934665603ULL;
@@ -62,7 +62,7 @@ static unsigned long long TexPalHash(const unsigned short* P) {
 }
 static unsigned short g_texSnap[128 * 256]; static int g_texHaveSnap;   /* the palettes when the pictures were extracted */
 #define TEX_CACHE 256
-#define TEX_CACHE_BYTES (96u << 20)                                  /* colour variants kept in memory (the composites are all loaded) */
+#define TEX_CACHE_BYTES (160u << 20)                                  /* colour variants kept in memory (the composites are all loaded) */
 static TexImg g_texCache[TEX_CACHE]; static unsigned g_texCacheBytes, g_texUse;
 
 /* ---- the map ---- */
@@ -244,13 +244,17 @@ static void TexMapDerive(void) {
    every pixel by its texel's whole difference instead made blotches on dithered
    textures; the transform alone left visible edges between blocks. */
 typedef struct { int m[12]; } TexXf;                   /* 16.16 fixed point, rows r, g, b */
-static inline unsigned short TexXfApply(const TexXf* t, unsigned c) {
-    int r = (c >> 10) & 31, g = (c >> 5) & 31, b = c & 31, o[3];
+static inline unsigned Tex5to8(unsigned c) {           /* palette colour -> 0x00RRGGBB */
+    unsigned r = (c >> 10) & 31, g = (c >> 5) & 31, b = c & 31;
+    return (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2);
+}
+static inline unsigned TexXfApply(const TexXf* t, unsigned c) {
+    int r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, o[3];
     for (int q = 0; q < 3; q++) {
         int v = (t->m[q * 4] * r + t->m[q * 4 + 1] * g + t->m[q * 4 + 2] * b + t->m[q * 4 + 3] + 32768) >> 16;
-        o[q] = v < 0 ? 0 : v > 31 ? 31 : v;
+        o[q] = v < 0 ? 0 : v > 255 ? 255 : v;
     }
-    return (unsigned short)((c & 0x8000) | o[0] << 10 | o[1] << 5 | o[2]);
+    return (c & 0xFF000000u) | (unsigned)o[0] << 16 | (unsigned)o[1] << 8 | (unsigned)o[2];
 }
 
 /* per tile, how many texels of each (palette sp, colour index): the fits only need these */
@@ -292,8 +296,9 @@ static void TexFit(int tile, int pal, const unsigned short* Pd, TexXf* xf, unsig
     for (int p = 0; p < 128; p++) if (has[p]) { memset(A[p], 0, sizeof A[p]); memset(Bv[p], 0, sizeof Bv[p]); }
     const TexHist* hs = TexTileHist(tile);
     for (int q = 0; q < hs->n; q++) {
-        unsigned en = hs->e[q]; int sp = en >> 24, i = (en >> 16) & 255, w8 = en & 0xFFFF, s = SN[sp * 256 + i], d = Pd[i];
-        double v[4] = { (s >> 10) & 31, (s >> 5) & 31, s & 31, 1 }, w[3] = { (d >> 10) & 31, (d >> 5) & 31, d & 31 };
+        unsigned en = hs->e[q]; int sp = en >> 24, i = (en >> 16) & 255, w8 = en & 0xFFFF;
+        unsigned s = Tex5to8(SN[sp * 256 + i]), d = Tex5to8(Pd[i]);
+        double v[4] = { (s >> 16) & 255, (s >> 8) & 255, s & 255, 1 }, w[3] = { (d >> 16) & 255, (d >> 8) & 255, d & 255 };
         for (int r = 0; r < 4; r++) { for (int c = 0; c < 4; c++) A[sp][r][c] += w8 * v[r] * v[c]; for (int c = 0; c < 3; c++) Bv[sp][r][c] += w8 * v[r] * w[c]; }
         cnt[sp] += w8;
     }
@@ -301,7 +306,7 @@ static void TexFit(int tile, int pal, const unsigned short* Pd, TexXf* xf, unsig
         if (!has[p]) continue;
         if (p == pal && same) { memset(xf[p].m, 0, sizeof xf[p].m); xf[p].m[0] = xf[p].m[5] = xf[p].m[10] = 65536; continue; }
         /* (A + l I) X = B + l [I; 0]: a little pull towards "no change" where the texels say little */
-        double M[4][7], l = 0.5 + cnt[p] * 0.0005;
+        double M[4][7], l = (0.5 + cnt[p] * 0.0005) * 64;   /* (8-bit units: 64 x the 5-bit ones) */
         for (int r = 0; r < 4; r++) {
             for (int c = 0; c < 4; c++) M[r][c] = A[p][r][c] + (r == c && r < 3 ? l : 0) + (r == 3 && c == 3 ? 1e-6 : 0);
             for (int c = 0; c < 3; c++) M[r][4 + c] = Bv[p][r][c] + (r == c ? l : 0);
@@ -319,15 +324,15 @@ static void TexFit(int tile, int pal, const unsigned short* Pd, TexXf* xf, unsig
 }
 
 /* c moved by the difference between two palette colours */
-static inline unsigned short TexDelta(unsigned c, unsigned s, unsigned d) {
-    int r = ((c >> 10) & 31) + ((d >> 10) & 31) - ((s >> 10) & 31);
-    int g = ((c >> 5) & 31) + ((d >> 5) & 31) - ((s >> 5) & 31);
-    int b = (c & 31) + (d & 31) - (s & 31);
-    r = r < 0 ? 0 : r > 31 ? 31 : r; g = g < 0 ? 0 : g > 31 ? 31 : g; b = b < 0 ? 0 : b > 31 ? 31 : b;
-    return (unsigned short)((c & 0x8000) | r << 10 | g << 5 | b);
+static inline unsigned TexDelta(unsigned c, unsigned s, unsigned d) {   /* all 0x..RRGGBB */
+    int r = (int)((c >> 16) & 255) + (int)((d >> 16) & 255) - (int)((s >> 16) & 255);
+    int g = (int)((c >> 8) & 255) + (int)((d >> 8) & 255) - (int)((s >> 8) & 255);
+    int b = (int)(c & 255) + (int)(d & 255) - (int)(s & 255);
+    r = r < 0 ? 0 : r > 255 ? 255 : r; g = g < 0 ? 0 : g > 255 ? 255 : g; b = b < 0 ? 0 : b > 255 ? 255 : b;
+    return (c & 0xFF000000u) | (unsigned)r << 16 | (unsigned)g << 8 | (unsigned)b;
 }
 
-static void TexRecolor(unsigned short* px, int k, int tile, int pal, const unsigned short* Pd) {
+static void TexRecolor(unsigned* px, int k, int tile, int pal, const unsigned short* Pd) {
     static TexXf xf[128]; static unsigned char has[128];
     TexFit(tile, pal, Pd, xf, has);
     int W = TEX_TILE * k, tx = (tile & 15) * TEX_TILE, ty = (tile >> 4) * TEX_TILE;
@@ -335,11 +340,11 @@ static void TexRecolor(unsigned short* px, int k, int tile, int pal, const unsig
     for (int y = 0; y < W; y++) {
         const unsigned char* prim = g_texPrim[tile] + ((y / k) >> 4) * 16;
         const unsigned short* row = TEX_ATLAS + ((ty + y / k) << 12) + tx;
-        unsigned short* o = px + y * W;
+        unsigned* o = px + y * W;
         for (int x = 0; x < W; x++) {
             int sp = prim[(x / k) >> 4];
             int i = row[x / k] & 0xFF;
-            o[x] = TexDelta(TexXfApply(&xf[sp], o[x]), TexXfApply(&xf[sp], SN[sp * 256 + i]), Pd[i]);   /* exact on the texel colours */
+            o[x] = TexDelta(TexXfApply(&xf[sp], o[x]), TexXfApply(&xf[sp], Tex5to8(SN[sp * 256 + i])), Tex5to8(Pd[i]));   /* exact on the texel colours */
         }
     }
 }
@@ -492,7 +497,7 @@ static void TexRequest(unsigned long long key, unsigned long long fam, int tile,
     }
 }
 
-static unsigned short* TexDecode(unsigned long long key, int* k) {
+static unsigned* TexDecode(unsigned long long key, int* k) {
     const TexRep* r = TexFindRep(key);
     if (!r || !TexWic()) return NULL;
     char path[MAX_PATH + 32]; WCHAR wp[MAX_PATH];
@@ -529,15 +534,11 @@ static unsigned short* TexDecode(unsigned long long key, int* k) {
         w = nw;
     }
     unsigned n = w * w;
-    unsigned short* q = (unsigned short*)px;            /* to A1R5G5B5 in place (alpha >= 128 = drawn) */
-    for (unsigned i = 0; i < n; i++) {
-        unsigned c = px[i];
-        q[i] = (unsigned short)((c >= 0x80000000u ? 0x8000 : 0) | ((c >> 19) & 31) << 10 | ((c >> 11) & 31) << 5 | ((c >> 3) & 31));
-    }
+    for (unsigned i = 0; i < n; i++) px[i] = (px[i] & 0x00FFFFFFu) | (px[i] >= 0x80000000u ? 0xFF000000u : 0);   /* alpha >= 128 = drawn */
     /* a new block of the right size: shrinking a big one in place keeps its
-       whole address range reserved (the game has only 2 GB) */
-    unsigned short* res = (unsigned short*)malloc(n * 2);
-    if (res) { memcpy(res, q, n * 2); free(px); } else res = q;
+       whole address range reserved */
+    unsigned* res = (unsigned*)malloc(n * 4);
+    if (res) { memcpy(res, px, n * 4); free(px); } else res = px;
     *k = w / TEX_TILE;
     return res;
 }
@@ -556,7 +557,7 @@ static DWORD WINAPI TexCompLoader(LPVOID unused) {
         if (!g_texFileHash[t]) continue;
         unsigned long long key = TexKey(g_texFileHash[t], TEX_COMPOSITE);
         if (!TexFindRep(key)) continue;
-        int k = 0; unsigned short* px = TexDecode(key, &k);
+        int k = 0; unsigned* px = TexDecode(key, &k);
         if (px) { g_texComp[t].k = k; g_texComp[t].h = key; MemoryBarrier(); g_texComp[t].px = px; InterlockedExchange(&g_texReady, 1); }
         InterlockedIncrement(&g_texCompDone);
     }
@@ -627,8 +628,8 @@ static void TexCompStart(void) {                         /* first window fill: t
         if (g_texComp[t].px && g_texComp[t].h != TexKey(g_texTileHash[t], TEX_COMPOSITE)) { free(g_texComp[t].px); g_texComp[t].px = NULL; }
 }
 
-static void TexInsert(unsigned long long key, unsigned long long fam, unsigned short* q, int k) {   /* caller holds g_texLock */
-    unsigned bytes = k * k * TEX_TILE * TEX_TILE * 2;
+static void TexInsert(unsigned long long key, unsigned long long fam, unsigned* q, int k) {   /* caller holds g_texLock */
+    unsigned bytes = k * k * TEX_TILE * TEX_TILE * 4;
     int slot;
     for (;;) {                                           /* room: evict the least recently used */
         int lru = -1, free_ = -1;
@@ -638,7 +639,7 @@ static void TexInsert(unsigned long long key, unsigned long long fam, unsigned s
         }
         if (free_ >= 0 && (g_texCacheBytes + bytes <= TEX_CACHE_BYTES || lru < 0)) { slot = free_; break; }
         if (lru < 0) { free(q); return; }
-        g_texCacheBytes -= g_texCache[lru].k * g_texCache[lru].k * TEX_TILE * TEX_TILE * 2;
+        g_texCacheBytes -= g_texCache[lru].k * g_texCache[lru].k * TEX_TILE * TEX_TILE * 4;
         free(g_texCache[lru].px); g_texCache[lru].px = NULL;
     }
     g_texCache[slot].h = key; g_texCache[slot].fam = fam; g_texCache[slot].k = k; g_texCache[slot].px = q; g_texCache[slot].used = ++g_texUse;
@@ -655,11 +656,11 @@ static DWORD WINAPI TexWorker(LPVOID unused) {
             if (!g_texQn) { LeaveCriticalSection(&g_texLock); break; }
             rq = g_texQ[g_texQn - 1];                     /* the newest first: what is on screen now */
             LeaveCriticalSection(&g_texLock);
-            unsigned short* q = NULL;
+            unsigned* q = NULL;
             if (TexFindRep(rq.key)) q = TexDecode(rq.key, &k);          /* a picture of its own (composite or _pNNN) */
             else {                                                      /* a colour variant of the composite (loaded at start) */
                 TexImg* c = &g_texComp[rq.tile];
-                if (c->px && (q = (unsigned short*)malloc(c->k * c->k * TEX_TILE * TEX_TILE * 2))) { k = c->k; memcpy(q, c->px, k * k * TEX_TILE * TEX_TILE * 2); }
+                if (c->px && (q = (unsigned*)malloc(c->k * c->k * TEX_TILE * TEX_TILE * 4))) { k = c->k; memcpy(q, c->px, k * k * TEX_TILE * TEX_TILE * 4); }
                 if (q) TexRecolor(q, k, rq.tile, rq.pal, rq.pd);
             }
             EnterCriticalSection(&g_texLock);
@@ -818,10 +819,10 @@ static void TexFill2(unsigned char* entry, int x0, int x1, int y0, int y1, int p
     int S = g_texMaxScale;
     TexDesc d; memset(&d, 0, sizeof d);
     ((long (__stdcall*)(void*, unsigned, TexDesc*))(*(void***)tex)[14])(tex, 0, &d);
-    if (d.Width != (unsigned)(w * S) || d.Height != (unsigned)(h * S)) {
+    if (d.Width != (unsigned)(w * S) || d.Height != (unsigned)(h * S) || d.Format != 0x15) {
         void** nt = NULL; void** dev = TEX_DEVICE;
         if (((long (__stdcall*)(void*, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void***))(*(void***)dev)[20])
-                (dev, w * S, h * S, 1, g_texDynamic ? 0x200 : 0 /* dynamic */, 0x19 /* A1R5G5B5 */, g_texDynamic ? 0 : 1 /* default / managed */, &nt) == 0 && nt) {
+                (dev, w * S, h * S, 1, g_texDynamic ? 0x200 : 0 /* dynamic */, 0x15 /* A8R8G8B8 */, g_texDynamic ? 0 : 1 /* default / managed */, &nt) == 0 && nt) {
             ((unsigned long (__stdcall*)(void*))(*(void***)tex)[2])(tex);
             tex = nt; *(void***)(entry + 0x24) = nt;
         } else S = d.Width / (unsigned)w ? d.Width / (unsigned)w : 1;   /* out of memory: keep what we have */
@@ -829,38 +830,42 @@ static void TexFill2(unsigned char* entry, int x0, int x1, int y0, int y1, int p
     TexLocked lr;
     if (((long (__stdcall*)(void*, unsigned, TexLocked*, void*, unsigned))(*(void***)tex)[16])(tex, 0, &lr, NULL, 0x2000)) { LeaveCriticalSection(&g_texLock); return; }
     const unsigned short* P = TEX_PALS + (pal & 127) * 256;
+    /* the palette as 32-bit colours: [0] for drawn texels, [1] for transparent ones */
+    unsigned lut[2][256];
+    for (int i = 0; i < 256; i++) { unsigned c = Tex5to8(P[i]); lut[0][i] = 0xFF000000u | c; lut[1][i] = (P[i] & 0x8000 ? 0xFF000000u : 0) | c; }
     static TexXf xfs[81][128]; static unsigned char xfHas[81][128]; unsigned char xfDone[81];   /* recolouring of each tile, made once per fill */
     memset(xfDone, 0, sizeof xfDone);
+    const unsigned short* SN = g_texHaveSnap ? g_texSnap : TEX_PALS;
     for (int y = 0; y < h * S; y++) {
-        unsigned short* o = (unsigned short*)((unsigned char*)lr.pBits + y * lr.Pitch);
+        unsigned* o = (unsigned*)((unsigned char*)lr.pBits + y * lr.Pitch);
         int vy = y0 + y / S, sub = y % S, ay = vy & 0x1FFF;
         const unsigned short* row = TEX_ATLAS + (ay << 12);
         for (int ax = x0; ax < x1; ) {                     /* one tile at a time */
             int end = ((ax >> 8) + 1) << 8; if (end > x1) end = x1;
             int slot = ((vy >> 8) - ty0) * 9 + ((ax >> 8) - tx0);
             TexImg* im = any && ntx ? img[slot] : NULL, *cm = any && ntx ? comp[slot] : NULL;
-            unsigned short* dd = o + (ax - x0) * S;
+            unsigned* dd = o + (ax - x0) * S;
             if (cm) {                                       /* composite recoloured on the way */
                 int k = cm->k, tile = (ay >> 8) * 16 + ((ax >> 8) & 15);
                 if (!xfDone[slot]) { const TexFitEnt* fe = TexFitCached(tile, pal, P, palHash); memcpy(xfs[slot], fe->xf, sizeof fe->xf); memcpy(xfHas[slot], fe->has, 128); xfDone[slot] = 1; }
-                const unsigned short* sr = cm->px + (((ay & 255) * S + sub) * k / S) * (TEX_TILE * k);
+                const unsigned* sr = cm->px + (((ay & 255) * S + sub) * k / S) * (TEX_TILE * k);
                 const unsigned char* prim = g_texPrim[tile] + ((ay & 255) >> 4) * 16;
-                const unsigned short* SN = g_texHaveSnap ? g_texSnap : TEX_PALS;
                 for (int x = 0; x < (end - ax) * S; x++) {
-                    int tx = (ax & 255) + x / S, sp = prim[tx >> 4], c = sr[((ax & 255) * S + x) * k / S];
+                    int tx = (ax & 255) + x / S, sp = prim[tx >> 4];
+                    unsigned c = sr[((ax & 255) * S + x) * k / S];
                     int i = row[((ax & ~255) + tx) & 0xFFF] & 0xFF;
-                    dd[x] = TexDelta(TexXfApply(&xfs[slot][sp], c), TexXfApply(&xfs[slot][sp], SN[sp * 256 + i]), P[i]);
+                    dd[x] = TexDelta(TexXfApply(&xfs[slot][sp], c), TexXfApply(&xfs[slot][sp], Tex5to8(SN[sp * 256 + i])), Tex5to8(P[i]));
                 }
             } else if (im && im->k == S) {                  /* the usual case: a straight copy */
-                memcpy(dd, im->px + ((ay & 255) * S + sub) * (TEX_TILE * S) + (ax & 255) * S, (end - ax) * S * 2);
+                memcpy(dd, im->px + ((ay & 255) * S + sub) * (TEX_TILE * S) + (ax & 255) * S, (end - ax) * S * 4);
             } else if (im) {                                /* other scale: nearest texel */
-                int k = im->k; const unsigned short* sr = im->px + (((ay & 255) * S + sub) * k / S) * (TEX_TILE * k);
+                int k = im->k; const unsigned* sr = im->px + (((ay & 255) * S + sub) * k / S) * (TEX_TILE * k);
                 for (int x = 0; x < (end - ax) * S; x++) dd[x] = sr[((ax & 255) * S + x) * k / S];
             } else if (S == 1) {
-                for (int x = ax; x < end; x++) { unsigned t = row[x & 0xFFF]; *dd++ = (unsigned short)((~t & 0x8000) | P[t & 0xFF]); }
+                for (int x = ax; x < end; x++) { unsigned t = row[x & 0xFFF]; *dd++ = lut[t >> 15][t & 0xFF]; }
             } else {
                 for (int x = ax; x < end; x++) {
-                    unsigned t = row[x & 0xFFF]; unsigned short v = (unsigned short)((~t & 0x8000) | P[t & 0xFF]);
+                    unsigned t = row[x & 0xFFF], v = lut[t >> 15][t & 0xFF];
                     for (int r = 0; r < S; r++) *dd++ = v;
                 }
             }
@@ -870,30 +875,21 @@ static void TexFill2(unsigned char* entry, int x0, int x1, int y0, int y1, int p
     LeaveCriticalSection(&g_texLock);
     if (any) g_texRepUsed++;
     {   /* test: RB_TEXCHECK=<file>: with unmodified (nearest-enlarged) replacements every
-           pixel must equal the original texel */
+           pixel must equal the original texel (RB_TEXNEAREST is no longer needed: exact) */
         static HANDLE cf = (HANDLE)-2; static unsigned checked, bad;
         if (cf == (HANDLE)-2) { char v[MAX_PATH]; cf = NULL; if (GetEnvironmentVariableA("RB_TEXCHECK", v, sizeof v)) cf = CreateFileA(v, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (cf == INVALID_HANDLE_VALUE) cf = NULL; }
         if (cf && any) {
             unsigned b0 = 0;
             for (int y = 0; y < h; y++) {
-                const unsigned short* o = (const unsigned short*)((unsigned char*)lr.pBits + y * S * lr.Pitch);
+                const unsigned* o = (const unsigned*)((unsigned char*)lr.pBits + y * S * lr.Pitch);
                 const unsigned short* row = TEX_ATLAS + (((y0 + y) & 0x1FFF) << 12);
                 for (int x = 0; x < w; x++) {
-                    unsigned t = row[(x0 + x) & 0xFFF], v = ((~t & 0x8000) | P[t & 0xFF]);
-                    if ((o[x * S] & 0x7FFF) != (v & 0x7FFF) && (v & 0x8000)) {
-                        if (b0 < 3) {
-                            int ax = (x0 + x) & 0xFFF, ay = (y0 + y) & 0x1FFF, tile = (ay >> 8) * 16 + (ax >> 8), b = ((ay & 255) >> 4) * 16 + ((ax & 255) >> 4);
-                            char l2[160]; DWORD w2; int n2 = wsprintfA(l2, "  px %d,%d tile %d block %d prim %d uni %d idx %d got %04X want %04X snapprim %04X\r\n", ax, ay, tile, b,
-                                g_texPrim[tile][b], g_texUni[tile], t & 0xFF, o[x * S], v, g_texSnap[g_texPrim[tile][b] * 256 + (t & 0xFF)]);
-                            WriteFile(cf, l2, n2, &w2, NULL);
-                        }
-                        b0++;
-                    }
+                    unsigned t = row[(x0 + x) & 0xFFF], v = lut[t >> 15][t & 0xFF];
+                    if ((o[x * S] & 0xF8F8F8) != (v & 0xF8F8F8) && (v >> 24)) b0++;
                 }
             }
             checked++; bad += b0 != 0;
-            unsigned sum = (unsigned)TexPalHash(P);
-            char line[160]; DWORD wr; int n = wsprintfA(line, "fill %u pal %d wrong pixels %u (fills with errors %u) sum %08X at %d,%d\r\n", checked, pal, b0, bad, sum, x0, y0);
+            char line[160]; DWORD wr; int n = wsprintfA(line, "fill %u pal %d wrong pixels %u (fills with errors %u) at %d,%d\r\n", checked, pal, b0, bad, x0, y0);
             WriteFile(cf, line, n, &wr, NULL);
         }
     }
