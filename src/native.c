@@ -42,27 +42,51 @@ static ID3D11DepthStencilState* g_natDsTest, *g_natDsOff;
 static ID3D11BlendState* g_natBlendOff, *g_natBlendHalf;
 static ID3D11RasterizerState* g_natRs;
 static int g_natW, g_natH, g_natAtlasUp;
+/* enlarged textures (textures.c pictures) on the GPU: one array slice per 256 x 256 tile */
+static ID3D11Texture2D* g_natHd; static ID3D11ShaderResourceView* g_natHdSrv;
+static ID3D11Texture2D* g_natPrim; static ID3D11ShaderResourceView* g_natPrimSrv;     /* palette each 16 x 16 block is painted in */
+static ID3D11Texture2D* g_natSnap; static ID3D11ShaderResourceView* g_natSnapSrv;     /* the palettes at the extraction */
+static ID3D11Buffer* g_natXf; static ID3D11ShaderResourceView* g_natXfSrv;              /* colour transform per (palette, painted palette) */
+static ID3D11Buffer* g_natTiles; static ID3D11ShaderResourceView* g_natTilesSrv;        /* tile has a picture */
+static ID3D11SamplerState* g_natLinear;
+static int g_natHdOn, g_natHdK;
+static unsigned long long g_natXfHash[128];             /* palette contents the transforms were made for */
+static float g_natIdxW[128][256];                       /* how often each colour index is used with each painted palette */
 static int g_natFailed;
 
 #define NAT_MAXPOLY 32768
 #define NAT_MAXVERT 262144
 typedef struct { float a[4], b[4], c[4]; unsigned d[4]; } NatPoly;   /* F1-4 | F5-8 | F9 z0 - - | base pal flags - */
 typedef struct { float x, y; unsigned poly; } NatVert;
-typedef struct { float w, h, offx, offy, s, xmax, ymax, depthA, depthB, depthLo, pad0, pad1; } NatCb;
+typedef struct { float w, h, offx, offy, s, xmax, ymax, depthA, depthB, depthLo; unsigned hd, pad1; } NatCb;
 
 static const char g_natHlsl[] =
 "struct Poly { float4 a; float4 b; float4 c; uint4 d; };\n"
 "StructuredBuffer<Poly> polys : register(t0);\n"
 "Texture2D<uint> atlas : register(t1);\n"
 "Texture2D<uint> pals : register(t2);\n"
-"cbuffer C : register(b0) { float W, H, offx, offy, s, xmax, ymax, depthA, depthB, depthLo, p0, p1; };\n"
+"Texture2DArray<float4> hd : register(t3);\n"
+"Texture2D<uint> prim : register(t4);\n"
+"Texture2D<uint> snap : register(t5);\n"
+"StructuredBuffer<float4> xf : register(t6);\n"
+"StructuredBuffer<uint> tiles : register(t7);\n"
+"SamplerState lin : register(s0);\n"
+"cbuffer C : register(b0) { float W, H, offx, offy, s, xmax, ymax, depthA, depthB, depthLo; uint hdOn, p1; };\n"
 "struct VI { float2 pos : POSITION; uint poly : POLY; };\n"
 "struct PI { float4 pos : SV_Position; nointerpolation uint poly : POLY; };\n"
 "PI vs(VI i) { PI o; o.pos = float4(i.pos.x / W * 2 - 1, 1 - i.pos.y / H * 2, 0.5, 1); o.poly = i.poly; return o; }\n"
+"float3 rgb(uint c) { return float3(((c >> 10) & 31) / 31.0, ((c >> 5) & 31) / 31.0, (c & 31) / 31.0); }\n"
 "float4 texel(uint t, uint pal, out float a) {\n"
 "    uint c = pals.Load(int3(t & 255, pal, 0));\n"
 "    a = ((t & 0x8000) == 0 || (c & 0x8000) != 0) ? 1 : 0;\n"
-"    return float4(((c >> 10) & 31) / 31.0, ((c >> 5) & 31) / 31.0, (c & 31) / 31.0, 1);\n"
+"    return float4(rgb(c), 1);\n"
+"}\n"
+"float3 xfa(uint k, float3 c) { return float3(dot(xf[k].xyz, c) + xf[k].w, dot(xf[k + 1].xyz, c) + xf[k + 1].w, dot(xf[k + 2].xyz, c) + xf[k + 2].w); }\n"
+/* what the colour transform misses on texel (x, y): the palette colour now minus the transformed one */
+"float3 resid(int x, int y, uint pal) {\n"
+"    x &= 4095; y &= 8191;\n"
+"    uint i = atlas.Load(int3(x, y, 0)) & 255, sp = prim.Load(int3(x >> 4, y >> 4, 0));\n"
+"    return rgb(pals.Load(int3(i, pal, 0))) - xfa((pal * 128 + sp) * 3, rgb(snap.Load(int3(i, sp, 0))));\n"
 "}\n"
 "float4 ps(PI i, out float depth : SV_Depth) : SV_Target {\n"
 "    Poly p = polys[i.poly];\n"
@@ -75,13 +99,25 @@ static const char g_natHlsl[] =
 "    float uu = u - 0.5, vv = v - 0.5;\n"
 "    int ix = (int)floor(uu), iy = (int)floor(vv); float fx = uu - ix, fy = vv - iy;\n"
 "    uint pal = p.d.y;\n"
-"    float a00, a10, a01, a11;\n"
-"    float4 c00 = texel(atlas.Load(int3(ix & 4095, iy & 8191, 0)), pal, a00);\n"
-"    float4 c10 = texel(atlas.Load(int3((ix + 1) & 4095, iy & 8191, 0)), pal, a10);\n"
-"    float4 c01 = texel(atlas.Load(int3(ix & 4095, (iy + 1) & 8191, 0)), pal, a01);\n"
-"    float4 c11 = texel(atlas.Load(int3((ix + 1) & 4095, (iy + 1) & 8191, 0)), pal, a11);\n"
-"    float4 c = lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy);\n"
-"    float a = lerp(lerp(a00, a10, fx), lerp(a01, a11, fx), fy);\n"
+"    float4 c; float a;\n"
+"    float wu = u - 4096 * floor(u / 4096), wv = v - 8192 * floor(v / 8192);\n"
+"    uint tile = ((uint)wv >> 8) * 16 + ((uint)wu >> 8);\n"
+"    if (hdOn != 0 && tiles[tile] != 0) {\n"
+/* the enlarged picture of the tile (its texel centres line up with the original's) */
+"        float4 h = hd.Sample(lin, float3((wu - (tile & 15) * 256) / 256, (wv - (tile >> 4) * 256) / 256, tile));\n"
+"        a = h.a;\n"
+"        uint sp = prim.Load(int3((uint)wu >> 4, (uint)wv >> 4, 0));\n"
+"        float3 r = lerp(lerp(resid(ix, iy, pal), resid(ix + 1, iy, pal), fx), lerp(resid(ix, iy + 1, pal), resid(ix + 1, iy + 1, pal), fx), fy);\n"
+"        c = float4(saturate(xfa((pal * 128 + sp) * 3, h.rgb) + r), 1);\n"
+"    } else {\n"
+"        float a00, a10, a01, a11;\n"
+"        float4 c00 = texel(atlas.Load(int3(ix & 4095, iy & 8191, 0)), pal, a00);\n"
+"        float4 c10 = texel(atlas.Load(int3((ix + 1) & 4095, iy & 8191, 0)), pal, a10);\n"
+"        float4 c01 = texel(atlas.Load(int3(ix & 4095, (iy + 1) & 8191, 0)), pal, a01);\n"
+"        float4 c11 = texel(atlas.Load(int3((ix + 1) & 4095, (iy + 1) & 8191, 0)), pal, a11);\n"
+"        c = lerp(lerp(c00, c10, fx), lerp(c01, c11, fx), fy);\n"
+"        a = lerp(lerp(a00, a10, fx), lerp(a01, a11, fx), fy);\n"
+"    }\n"
 "    if (a <= 0) discard;\n"
 "    float sz = p.c.y * z * (1.0 / 65536.0);\n"
 "    depth = p.c.y > 0 ? max(depthLo, depthA - depthB / max(sz, 1e-6)) : 0.5;\n"
@@ -192,6 +228,109 @@ static int NatInit(HWND parent, int w, int h) {
     return 1;
 }
 
+/* colour transform from painted palette sp (as at the extraction) to palette pal (now),
+   fitted on the colours sp's texels use: rows r, g, b of (m0 m1 m2 | m3), 0..1 units */
+static void NatFit(int pal, int sp, float out[12]) {
+    const unsigned short* Ps = g_texSnap + sp * 256, *Pd = TEX_PALS + pal * 256;
+    if (sp == pal && !memcmp(Ps, Pd, 512)) { float id[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }; memcpy(out, id, sizeof id); return; }
+    double A[4][4] = { { 0 } }, B[4][3] = { { 0 } }, n = 0;
+    for (int i = 0; i < 256; i++) {
+        double w = g_natIdxW[sp][i]; if (w <= 0) continue;
+        unsigned s5 = Ps[i], d5 = Pd[i];
+        double v[4] = { ((s5 >> 10) & 31) / 31.0, ((s5 >> 5) & 31) / 31.0, (s5 & 31) / 31.0, 1 }, t[3] = { ((d5 >> 10) & 31) / 31.0, ((d5 >> 5) & 31) / 31.0, (d5 & 31) / 31.0 };
+        for (int r = 0; r < 4; r++) { for (int c = 0; c < 4; c++) A[r][c] += w * v[r] * v[c]; for (int c = 0; c < 3; c++) B[r][c] += w * v[r] * t[c]; }
+        n += w;
+    }
+    double l = 1e-3 * (n + 1), M[4][7];
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) M[r][c] = A[r][c] + (r == c && r < 3 ? l : 0) + (r == 3 && c == 3 ? 1e-9 : 0);
+        for (int c = 0; c < 3; c++) M[r][4 + c] = B[r][c] + (r == c ? l : 0);
+    }
+    for (int c = 0; c < 4; c++) {
+        int pv = c; for (int r = c + 1; r < 4; r++) if (fabs(M[r][c]) > fabs(M[pv][c])) pv = r;
+        if (pv != c) for (int q = 0; q < 7; q++) { double t = M[c][q]; M[c][q] = M[pv][q]; M[pv][q] = t; }
+        double d = M[c][c]; if (fabs(d) < 1e-12) d = 1e-12;
+        for (int q = 0; q < 7; q++) M[c][q] /= d;
+        for (int r = 0; r < 4; r++) if (r != c) { double f = M[r][c]; for (int q = 0; q < 7; q++) M[r][q] -= f * M[c][q]; }
+    }
+    for (int o = 0; o < 3; o++) for (int in = 0; in < 4; in++) out[o * 4 + in] = (float)M[in][4 + o];
+}
+
+/* the transforms of palette pal, made again when its colours change (flashing, fades) */
+static void NatPalXf(int pal) {
+    unsigned long long h = TexPalHash(TEX_PALS + pal * 256) + 1;
+    if (g_natXfHash[pal] == h) return;
+    g_natXfHash[pal] = h;
+    static float rows[128 * 12];
+    for (int sp = 0; sp < 128; sp++) NatFit(pal, sp, rows + sp * 12);
+    D3D11_BOX box = { (UINT)(pal * 128 * 3 * 16), 0, 0, (UINT)((pal + 1) * 128 * 3 * 16), 1, 1 };
+    ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natXf, 0, &box, rows, 0, 0);
+}
+
+/* the enlarged pictures loaded at the start (textures.c) go to the GPU */
+static void NatHdInit(void) {
+    DWORD t0 = GetTickCount();
+    { char m[96]; wsprintfA(m, "replacements %d, boot %d", g_texRepN, (int)g_texCompBootDone); NatLog(m); }
+    if (!g_texRepN) return;
+    for (int t = 0; t < 512; t++) TexTileHash(t);
+    if (!g_texCompStarted) {                             /* no tiles.txt: by the hashes of the texture memory */
+        for (int t = 0; t < 512; t++) g_texFileHash[t] = g_texTileHash[t];
+        g_texCompStarted = 1; CreateThread(NULL, 0, TexCompBoot, NULL, 0, NULL);
+    }
+    while (!g_texCompBootDone && GetTickCount() - t0 < 30000) Sleep(5);
+    if (!g_texHaveSnap) { NatLog("no palettes.bin: enlarged textures off"); return; }
+    for (int t = 0; t < 512; t++) TexTileHash(t);
+    int k = 0;
+    for (int t = 0; t < 512; t++) if (g_texComp[t].px && g_texComp[t].h == TexKey(g_texTileHash[t], TEX_COMPOSITE)) { k = g_texComp[t].k; break; }
+    { char m[96]; int nc = 0; for (int t = 0; t < 512; t++) nc += g_texComp[t].px != NULL; wsprintfA(m, "pictures %d, scale %d, started %d total %d done %d boot %d", nc, k, (int)g_texCompStarted, (int)g_texCompTotal, (int)g_texCompDone, (int)g_texCompBootDone); NatLog(m); }
+    if (!k) return;
+    D3D11_TEXTURE2D_DESC td = { (UINT)(256 * k), (UINT)(256 * k), 1, 512, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    if (FAILED(ID3D11Device_CreateTexture2D(g_natDev, &td, NULL, &g_natHd))) { NatLog("no memory for the enlarged textures"); return; }
+    ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_natHd, NULL, &g_natHdSrv);
+    static unsigned has[512];
+    for (int t = 0; t < 512; t++) {
+        TexImg* c = &g_texComp[t];
+        if (!c->px) continue;
+        if (c->k == k && c->h == TexKey(g_texTileHash[t], TEX_COMPOSITE)) {
+            ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natHd, (UINT)t, NULL, c->px, 256 * k * 4, 0);
+            has[t] = 1;
+        }
+        free(c->px); c->px = NULL;                       /* on the GPU now */
+    }
+    D3D11_BUFFER_DESC bd = { 512 * 4, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4 };
+    D3D11_SUBRESOURCE_DATA sd0 = { has, 0, 0 };
+    ID3D11Device_CreateBuffer(g_natDev, &bd, &sd0, &g_natTiles);
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv; memset(&sv, 0, sizeof sv);
+    sv.Format = DXGI_FORMAT_UNKNOWN; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.NumElements = 512;
+    ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_natTiles, &sv, &g_natTilesSrv);
+    /* block palettes: 256 x 512 blocks over the atlas */
+    static unsigned char prim[512][256];
+    for (int t = 0; t < 512; t++) for (int b = 0; b < 256; b++) prim[(t >> 4) * 16 + (b >> 4)][(t & 15) * 16 + (b & 15)] = g_texPrim[t][b];
+    D3D11_TEXTURE2D_DESC pd = { 256, 512, 1, 1, DXGI_FORMAT_R8_UINT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    D3D11_SUBRESOURCE_DATA sp = { prim, 256, 0 };
+    ID3D11Device_CreateTexture2D(g_natDev, &pd, &sp, &g_natPrim);
+    ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_natPrim, NULL, &g_natPrimSrv);
+    D3D11_TEXTURE2D_DESC nd = { 256, 128, 1, 1, DXGI_FORMAT_R16_UINT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+    D3D11_SUBRESOURCE_DATA sn = { g_texSnap, 512, 0 };
+    ID3D11Device_CreateTexture2D(g_natDev, &nd, &sn, &g_natSnap);
+    ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_natSnap, NULL, &g_natSnapSrv);
+    /* transforms: 128 x 128 x 3 rows */
+    D3D11_BUFFER_DESC xd = { 128 * 128 * 3 * 16, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16 };
+    ID3D11Device_CreateBuffer(g_natDev, &xd, NULL, &g_natXf);
+    sv.Buffer.NumElements = 128 * 128 * 3;
+    ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_natXf, &sv, &g_natXfSrv);
+    /* which colours each painted palette uses (weights of the fits) */
+    for (int y = 0; y < 8192; y++) {
+        const unsigned short* row = TEX_ATLAS + (y << 12);
+        for (int x = 0; x < 4096; x++) g_natIdxW[prim[y >> 4][x >> 4]][row[x] & 0xFF] += 1;
+    }
+    D3D11_SAMPLER_DESC smp; memset(&smp, 0, sizeof smp);
+    smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; smp.MaxLOD = D3D11_FLOAT32_MAX;
+    ID3D11Device_CreateSamplerState(g_natDev, &smp, &g_natLinear);
+    g_natHdOn = 1; g_natHdK = k;
+    char m[96]; wsprintfA(m, "enlarged textures on the GPU: %dx, %d ms", k, (int)(GetTickCount() - t0)); NatLog(m);
+}
+
 /* the frame: instead of the emulator's renderer (RENDER_FUNC) */
 static int NatFrame(void) {
     if (g_natFailed) return 0;
@@ -208,6 +347,7 @@ static int NatFrame(void) {
     if (!g_natAtlasUp) {                      /* the texture memory: the texture ROM, there from the start */
         ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natAtlas, 0, NULL, TEX_ATLAS, 4096 * 2, 0);
         g_natAtlasUp = 1;
+        NatHdInit();
     }
     ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natPal, 0, NULL, TEX_PALS, 256 * 2, 0);
 
@@ -236,6 +376,7 @@ static int NatFrame(void) {
             q->b[0] = F[i + 5]; q->b[1] = F[i + 6]; q->b[2] = F[i + 7]; q->b[3] = F[i + 8];
             q->c[0] = F[i + 9]; q->c[1] = F[i]; q->c[2] = q->c[3] = 0;
             unsigned pal = L[i + 10] & 0x7f;
+            if (g_natHdOn) NatPalXf((int)pal);
             q->d[0] = L[i + 11] & 0x1ffffff; q->d[1] = pal; q->d[2] = pal == 0x7f; q->d[3] = 0;
             int mode = F[i] < 0 ? 1 : pal == 0x7f ? 2 : 0;
             for (unsigned t = 1; t + 1 < k; t++) {
@@ -255,7 +396,7 @@ static int NatFrame(void) {
     ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natVb, 0);
     ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natPolys, 0);
 
-    NatCb cb = { (float)w, (float)h, g_offX, g_offY, s, xmax, ymax, g_depthA, g_depthB, g_depthLo, 0, 0 };
+    NatCb cb = { (float)w, (float)h, g_offX, g_offY, s, xmax, ymax, g_depthA, g_depthB, g_depthLo, (unsigned)g_natHdOn, 0 };
     D3D11_MAPPED_SUBRESOURCE mc;
     if (SUCCEEDED(ID3D11DeviceContext_Map(g_natCtx, (ID3D11Resource*)g_natCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mc))) { memcpy(mc.pData, &cb, sizeof cb); ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natCb, 0); }
 
@@ -276,8 +417,9 @@ static int NatFrame(void) {
     ID3D11DeviceContext_PSSetShader(g_natCtx, g_natPs, NULL, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(g_natCtx, 0, 1, &g_natCb);
     ID3D11DeviceContext_PSSetConstantBuffers(g_natCtx, 0, 1, &g_natCb);
-    ID3D11ShaderResourceView* srv[3] = { g_natPolysSrv, g_natAtlasSrv, g_natPalSrv };
-    ID3D11DeviceContext_PSSetShaderResources(g_natCtx, 0, 3, srv);
+    ID3D11ShaderResourceView* srv[8] = { g_natPolysSrv, g_natAtlasSrv, g_natPalSrv, g_natHdSrv, g_natPrimSrv, g_natSnapSrv, g_natXfSrv, g_natTilesSrv };
+    ID3D11DeviceContext_PSSetShaderResources(g_natCtx, 0, 8, srv);
+    ID3D11DeviceContext_PSSetSamplers(g_natCtx, 0, 1, &g_natLinear);
     float bf[4] = { 0, 0, 0, 0 };
     for (unsigned r = 0; r < nr; r++) {
         ID3D11DeviceContext_OMSetDepthStencilState(g_natCtx, runs[r].mode == 1 ? g_natDsOff : g_natDsTest, 0);

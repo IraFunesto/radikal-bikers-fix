@@ -586,7 +586,7 @@ static DWORD WINAPI TexCompBoot(LPVOID unused) {
 }
 static int TexCompEarly(void) {
     for (int d = 0; d < g_texRepDirs; d++) {
-        char path[MAX_PATH + 16]; wsprintfA(path, "%s\tiles.txt", g_texRepDir[d]);
+        char path[MAX_PATH + 16]; wsprintfA(path, "%s\\tiles.txt", g_texRepDir[d]);
         HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         if (f == INVALID_HANDLE_VALUE) continue;
         static char buf[64 * 1024]; DWORD r = 0;
