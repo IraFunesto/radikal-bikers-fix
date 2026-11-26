@@ -538,9 +538,68 @@ static int NatExactCorner(const float* F, float x, float y, float* ox, float* oy
     if (fabs(px - x) > 0.8 || fabs(py - y) > 0.8) return 0;
     *ox = (float)px; *oy = (float)py; return 1;
 }
+/* Corners followed over the frames (far away the texel of a corner cannot be told from one frame).
+   The game truncates corners toward zero, so the true corner is within one unit of it, away from
+   zero: each frame that gives a range of texture coordinates the corner's fixed texture point must
+   be in. Intersecting those ranges while the camera moves pins the point down; the planes then
+   place it exactly on the screen every frame. */
+#define NAT_TC 65536
+typedef struct { unsigned base; unsigned char pal, age; unsigned short seen; float ulo, uhi, vlo, vhi, lx, ly; } NatTrack;
+static NatTrack g_natTrack[NAT_TC];
+static unsigned short g_natFrameNo;
+static float NatU(const float* F, float x, float y, float* v) { float o = F[3] * y + F[4] * x + F[8]; *v = (F[1] * y + F[2] * x + F[7]) / o; return (F[5] * y + F[6] * x + F[9]) / o; }
+static int NatPlace(const float* F, double us, double vs, float* ox, float* oy) {
+    double a11 = F[6] - us * F[4], a12 = F[5] - us * F[3], b1 = us * F[8] - F[9];
+    double a21 = F[2] - vs * F[4], a22 = F[1] - vs * F[3], b2 = vs * F[8] - F[7];
+    double det = a11 * a22 - a12 * a21;
+    if (fabs(det) < 1e-12) return 0;
+    *ox = (float)((b1 * a22 - a12 * b2) / det); *oy = (float)((a11 * b2 - a21 * b1) / det); return 1;
+}
+static int NatTrackCorner(const float* F, unsigned base, unsigned pal, float x, float y, float* ox, float* oy) {
+    float xs[2] = { x, x + (x >= 0 ? 1.0f : -1.0f) }, ys[2] = { y, y + (y >= 0 ? 1.0f : -1.0f) };
+    float ulo = 1e30f, uhi = -1e30f, vlo = 1e30f, vhi = -1e30f;
+    for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) {
+        if (F[3] * ys[b] + F[4] * xs[a] + F[8] <= 0) return 0;
+        float v, u = NatU(F, xs[a], ys[b], &v);
+        if (u < ulo) ulo = u; if (u > uhi) uhi = u; if (v < vlo) vlo = v; if (v > vhi) vhi = v;
+    }
+    if (uhi - ulo > 16 || vhi - vlo > 16) return 0;                 /* texture squeezed: no use */
+    float v, u = NatU(F, x, y, &v);
+    int bu = (int)floorf(u * 0.25f), bv = (int)floorf(v * 0.25f);
+    NatTrack* hit = NULL, *freeSlot = NULL;
+    for (int du = -1; du <= 1 && !hit; du++) for (int dv = -1; dv <= 1 && !hit; dv++) {
+        unsigned hsh = (base * 2654435761u) ^ ((unsigned)(bu + du) * 40503u) ^ ((unsigned)(bv + dv) * 2246822519u) ^ (pal * 97u);
+        for (int pr = 0; pr < 8; pr++) {
+            NatTrack* e = &g_natTrack[(hsh + pr) & (NAT_TC - 1)];
+            unsigned short ago = (unsigned short)(g_natFrameNo - e->seen);
+            if (e->base == 0 || ago > 30) { if (!freeSlot && du == 0 && dv == 0) freeSlot = e; continue; }
+            if (e->base == base + 1 && e->pal == pal && fabsf(e->lx - x) < 8 && fabsf(e->ly - y) < 8
+                && e->ulo - 0.5f <= uhi && ulo <= e->uhi + 0.5f && e->vlo - 0.5f <= vhi && vlo <= e->vhi + 0.5f) { hit = e; break; }
+        }
+    }
+    if (!hit) {
+        if (!freeSlot) return 0;
+        hit = freeSlot; hit->base = base + 1; hit->pal = (unsigned char)pal; hit->age = 0;
+        hit->ulo = ulo; hit->uhi = uhi; hit->vlo = vlo; hit->vhi = vhi;
+    } else if (hit->seen != g_natFrameNo) {                         /* (once a frame: a corner shared by two polygons) */
+        float nlo = hit->ulo > ulo ? hit->ulo : ulo, nhi = hit->uhi < uhi ? hit->uhi : uhi;
+        float mlo = hit->vlo > vlo ? hit->vlo : vlo, mhi = hit->vhi < vhi ? hit->vhi : vhi;
+        if (nlo <= nhi && mlo <= mhi) { hit->ulo = nlo; hit->uhi = nhi; hit->vlo = mlo; hit->vhi = mhi; if (hit->age < 255) hit->age++; }
+        else { hit->ulo = ulo; hit->uhi = uhi; hit->vlo = vlo; hit->vhi = vhi; hit->age = 0; }
+    }
+    hit->seen = g_natFrameNo; hit->lx = x; hit->ly = y;
+    if (hit->age < 3) return 0;
+    float px, py;
+    if (!NatPlace(F, 0.5 * (hit->ulo + hit->uhi), 0.5 * (hit->vlo + hit->vhi), &px, &py)) return 0;
+    /* (the true corner is up to a unit away from zero) */
+    float dx = x >= 0 ? px - x : x - px, dy = y >= 0 ? py - y : y - py;
+    if (dx < -0.25f || dx > 1.25f || dy < -0.25f || dy > 1.25f) return 0;
+    *ox = px; *oy = py; return 1;
+}
+
 static void NatCornersCollect(const unsigned* L, unsigned n) {
     const float* F = (const float*)L; unsigned i = 0;
-    g_natGen++;
+    g_natGen++; g_natFrameNo++;
     while (i + 13 < n) {
         unsigned j = i + 13;
         int solid = F[i] > 0 && (L[i + 10] & 0x7f) != 0x7f;
@@ -552,7 +611,7 @@ static void NatCornersCollect(const unsigned* L, unsigned n) {
                 int q = NatCornerSlot((x & 0xFFFF) << 16 | (y & 0xFFFF));
                 if (q >= 0) {
                     float px, py;
-                    if (NatExactCorner(F + i, (float)x, (float)y, &px, &py)) {
+                    if (NatTrackCorner(F + i, L[i + 11] & 0x1ffffff, L[i + 10] & 0x7f, (float)x, (float)y, &px, &py)) {
                         g_natCorner[q].sx += px; g_natCorner[q].sy += py; g_natCorner[q].n++;
                         if (px < g_natCorner[q].x0) g_natCorner[q].x0 = px; if (px > g_natCorner[q].x1) g_natCorner[q].x1 = px;
                         if (py < g_natCorner[q].y0) g_natCorner[q].y0 = py; if (py > g_natCorner[q].y1) g_natCorner[q].y1 = py;
@@ -571,7 +630,7 @@ static void NatCornerAdjust(float* x, float* y) {
         int q = (hsh + a) & (NAT_CH - 1);
         if (g_natCorner[q].gen != g_natGen) return;
         if (g_natCorner[q].key == key) {
-            if (!g_natCorner[q].bad && g_natCorner[q].n > 0 && g_natCorner[q].x1 - g_natCorner[q].x0 < 0.15f && g_natCorner[q].y1 - g_natCorner[q].y0 < 0.15f) {
+            if (!g_natCorner[q].bad && g_natCorner[q].n > 0 && g_natCorner[q].x1 - g_natCorner[q].x0 < 0.25f && g_natCorner[q].y1 - g_natCorner[q].y0 < 0.25f) {
                 *x = g_natCorner[q].sx / g_natCorner[q].n; *y = g_natCorner[q].sy / g_natCorner[q].n;
             }
             return;
