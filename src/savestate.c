@@ -35,7 +35,6 @@ static char g_ssDir[MAX_PATH];
    the end, and a few pointers in between. */
 static const unsigned kSsKeep[][2] = {
     { 0x00483000, 0xD000 },                 /* C runtime data */
-    { 0x00498038, 4 }, { 0x00498040, 4 }, { 0x0049804C, 4 }, { 0x00498188, 4 }, { 0x00498190, 4 }, { 0x0049819C, 4 }, { 0x00498334, 4 },
     { 0x024EB000, 0x1000 },
     { 0x064EC3D0, 0x10 }, { 0x065648B0, 0x10 }, { 0x06578160, 0x80 }, { 0x0757821C, 4 },
     { 0x0B5CA000, 0x0B5CCBC4 - 0x0B5CA000 }, /* the emulator's host side: devices, window, timers, frame limiter */
