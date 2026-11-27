@@ -107,7 +107,10 @@ static void SsMenuFrame(void) {
     } else if (g_ovPix == g_sstPix) g_ovPix = NULL;
     if (!g_ssMenuReq) return;
     g_ssMenuReq = 0;
-    if (!g_natOn || !g_natDev || g_natFailed || g_lkOn) return;           /* (not in link play: the other cabinet would go on) */
+    /* (not while another cabinet is really linked: it would go on without us) */
+    int linked = g_lkOn && g_lk && g_lk->alive[g_lkSide ^ 1] && GetTickCount() - (DWORD)g_lk->alive[g_lkSide ^ 1] < 3000;
+    if (linked) { SsMessage(g_lang ? L"Not while linked to another cabinet" : L"Non disponibile in gioco collegato"); return; }
+    if (!g_natOn || !g_natDev || g_natFailed) { SsMessage(g_lang ? L"Needs the native renderer" : L"Serve il renderer nativo"); return; }
     unsigned n = *POLY_COUNT; if (n > POLY_CAP) return;
     memcpy(saved, POLY_LIST, n * 4);
     int sel = 0, open = 1, prev = SsmInput() | 16, loaded = 0;            /* (keys still held from opening: wait for release) */
