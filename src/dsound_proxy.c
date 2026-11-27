@@ -959,16 +959,29 @@ static void __cdecl RenderWrapper(void) {
     PolyDump();
     PolyLog();
     ExtendSky();
-    {   /* test (RB_FRAMELOG=<file>): frames that came late, whichever renderer */
-        static HANDLE f = (HANDLE)-2; static LARGE_INTEGER fq, last;
-        if (f == (HANDLE)-2) { char p[MAX_PATH]; f = NULL; if (GetEnvironmentVariableA("RB_FRAMELOG", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (f == INVALID_HANDLE_VALUE) f = NULL; QueryPerformanceFrequency(&fq); }
-        if (f) {
-            LARGE_INTEGER t; QueryPerformanceCounter(&t);
-            if (last.QuadPart) {
-                int us = (int)((t.QuadPart - last.QuadPart) * 1000000 / fq.QuadPart);
-                if (us > 20000) { char m[48]; DWORD w; int l = wsprintfA(m, "%u late %d us\r\n", GetTickCount(), us); WriteFile(f, m, l, &w, NULL); }
-            }
-            last = t;
+    /* frame log ([Debug] FrameLog=1 -> radikalb_frames.log, or RB_FRAMELOG=<file>): each frame that
+       came late, and where its time went (the game's emulation, our drawing, the 60 fps wait,
+       the screen's vsync) */
+    static HANDLE flog = (HANDLE)-2; static LARGE_INTEGER fq, tEnter0, tExit0, tPace0, tPace1, tPres1;
+    LARGE_INTEGER tEnter; QueryPerformanceCounter(&tEnter);
+    if (flog == (HANDLE)-2) {
+        char p[MAX_PATH], *q; flog = NULL; QueryPerformanceFrequency(&fq);
+        if (!GetEnvironmentVariableA("RB_FRAMELOG", p, sizeof p)) {
+            GetModuleFileNameA(NULL, p, MAX_PATH); q = strrchr(p, '\\'); strcpy(q ? q + 1 : p, "radikalb_fix.ini");
+            if (GetPrivateProfileIntA("Debug", "FrameLog", 0, p)) strcpy(q ? q + 1 : p, "radikalb_frames.log"); else p[0] = 0;
+        }
+        if (p[0]) { flog = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (flog == INVALID_HANDLE_VALUE) flog = NULL; }
+    }
+    if (flog && tEnter0.QuadPart) {
+        #define US(a, b) (int)(((b).QuadPart - (a).QuadPart) * 1000000 / fq.QuadPart)
+        int total = US(tEnter0, tEnter);
+        static int minUs = -1; if (minUs < 0) { char e[16]; minUs = GetEnvironmentVariableA("RB_FRAMEMIN", e, sizeof e) ? atoi(e) : 20000; }
+        if (total > minUs) {
+            char m[160]; DWORD w;
+            int l = wsprintfA(m, "%u frame %d us: game %d, drawing %d, 60fps wait %d, vsync %d, after %d\r\n", GetTickCount(), total,
+                              US(tExit0, tEnter), tPace0.QuadPart ? US(tEnter0, tPace0) : -1, tPace0.QuadPart ? US(tPace0, tPace1) : -1,
+                              tPace0.QuadPart ? US(tPace1, tPres1) : -1, tPace0.QuadPart ? US(tPres1, tExit0) : -1);
+            WriteFile(flog, m, l, &w, NULL);
         }
     }
     if (g_texRepN) TexPending();
@@ -980,6 +993,7 @@ static void __cdecl RenderWrapper(void) {
         ((void (__cdecl*)(void))RENDER_FUNC)();
         if (!(g_sxFast & 2)) { *EMU_NO_FRAME_LIMIT = 1; FramePace(60); }
     }
+    tEnter0 = tEnter; tPace0 = g_tPace0; tPace1 = g_tPace1; tPres1 = g_tPres1; g_tPace0.QuadPart = 0;
     int n = g_bandN;
     void** dev = *(void***)0x0B5CB814u;
     if (n && dev) {                              /* IDirect3DDevice8::Clear(target) on the bands */
@@ -987,6 +1001,7 @@ static void __cdecl RenderWrapper(void) {
         ((long (__stdcall*)(void*, DWORD, const BandRect*, DWORD, DWORD, float, DWORD))vt[36])
             (dev, (DWORD)n, g_bands, 1 /* D3DCLEAR_TARGET */, 0xFF000000, 1.0f, 0);
     }
+    QueryPerformanceCounter(&tExit0);
 }
 
 /*

@@ -253,6 +253,11 @@ static int NatInit(HWND parent, int w, int h) {
         sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
         if (FAILED(D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, &fl, 1, D3D11_SDK_VERSION, &sd, &g_natSc, &g_natDev, NULL, &g_natCtx))) { NatLog("no device"); return 0; }
     }
+    {   /* at most one frame queued: no holds when the queue fills, and less input delay */
+        static const GUID iidDxgiDevice1 = { 0x77db970f, 0x6276, 0x48ba, { 0xba, 0x28, 0x07, 0x01, 0x43, 0xb4, 0x39, 0x2c } };
+        IDXGIDevice1* d1 = NULL;
+        if (SUCCEEDED(ID3D11Device_QueryInterface(g_natDev, &iidDxgiDevice1, (void**)&d1)) && d1) { IDXGIDevice1_SetMaximumFrameLatency(d1, 1); IDXGIDevice1_Release(d1); }
+    }
     if (!NatTargets()) { NatLog("no targets"); return 0; }
 
     /* shaders */
@@ -684,6 +689,7 @@ static void FramePace(int hzCap) {
     }
     next.QuadPart += period;
 }
+static LARGE_INTEGER g_tPace0, g_tPace1, g_tPres1;          /* (frame log: where the time went) */
 static void NatPresentPaced(void) {
     static DWORD lastCheck; static int hz;
     DWORD now = GetTickCount();
@@ -698,11 +704,16 @@ static void NatPresentPaced(void) {
     if (g_natVsync) {
         int n = (hz + 30) / 60; if (n < 1) n = 1; if (n > 4) n = 4;
         float per = (float)hz / n;
-        if (per > 58.5f && per < 61.5f) { interval = n; paced = 1; } else interval = 1;
+        if (per > 58.5f && per < 61.5f) { interval = n; paced = 1; }
+        /* (other refresh rates: our clock, handed over without waiting; Windows shows it at the
+           next refresh, no tearing. Waiting too made the two clocks add up: 20-60 ms holds) */
     }
     *EMU_NO_FRAME_LIMIT = 1;
+    QueryPerformanceCounter(&g_tPace0);
     if (!(g_sxFast & 2)) FramePace(paced ? 62 : 60);  /* our clock; with the screen pacing it, only a safety limit */
+    QueryPerformanceCounter(&g_tPace1);
     IDXGISwapChain_Present(g_natSc, interval, 0);
+    QueryPerformanceCounter(&g_tPres1);
     {   /* test (RB_HITCHLOG=<file>): frames that came late */
         static HANDLE f = (HANDLE)-2; static LARGE_INTEGER fq, last;
         if (f == (HANDLE)-2) { char p[MAX_PATH]; f = NULL; if (GetEnvironmentVariableA("RB_HITCHLOG", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (f == INVALID_HANDLE_VALUE) f = NULL; QueryPerformanceFrequency(&fq); }
