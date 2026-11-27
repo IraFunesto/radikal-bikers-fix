@@ -989,14 +989,15 @@ static void __cdecl RenderWrapper(void) {
     TexMapTick();
     TexExtractTick();
     if (g_natOn) NatHookPresent();
-    if (!(g_natOn && NatFrame())) {                   /* our renderer, or the emulator's */
+    g_natActive = g_natOn && NatFrame();
+    if (!g_natActive) {                                /* our renderer, or the emulator's */
         ((void (__cdecl*)(void))RENDER_FUNC)();
-        if (!(g_sxFast & 2)) { *EMU_NO_FRAME_LIMIT = 1; FramePace(60); }
+        if (!(g_sxFast & 2) && !GetEnvironmentVariableA("RB_OLDPACE", NULL, 0)) { *EMU_NO_FRAME_LIMIT = 1; FramePace(60); }
     }
     tEnter0 = tEnter; tPace0 = g_tPace0; tPace1 = g_tPace1; tPres1 = g_tPres1; g_tPace0.QuadPart = 0;
     int n = g_bandN;
     void** dev = *(void***)0x0B5CB814u;
-    if (n && dev) {                              /* IDirect3DDevice8::Clear(target) on the bands */
+    if (n && dev && !g_natActive) {              /* IDirect3DDevice8::Clear(target) on the bands (the native renderer draws its own) */
         void** vt = *(void***)dev;
         ((long (__stdcall*)(void*, DWORD, const BandRect*, DWORD, DWORD, float, DWORD))vt[36])
             (dev, (DWORD)n, g_bands, 1 /* D3DCLEAR_TARGET */, 0xFF000000, 1.0f, 0);

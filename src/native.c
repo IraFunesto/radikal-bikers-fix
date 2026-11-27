@@ -55,6 +55,7 @@ static int g_natHdOn, g_natHdK;
 static unsigned long long g_natXfHash[128];             /* palette contents the transforms were made for */
 static float g_natIdxW[128][256];                       /* how often each colour index is used with each painted palette */
 static int g_natFailed;
+static int g_natActive;                         /* this frame was drawn by us */
 /* test keys (while playing): F9 polygon growth, F10 index-mix pictures, F11 edge-on strips, F8 exact corners; each press toggles */
 static int g_natKeys = 1 | 8;                   /* (polygon growth and exact corners off by default) */
 static int g_natTestKeys;                       /* [Debug] TestKeys=1 */
@@ -708,6 +709,8 @@ static void NatPresentPaced(void) {
         /* (other refresh rates: our clock, handed over without waiting; Windows shows it at the
            next refresh, no tearing. Waiting too made the two clocks add up: 20-60 ms holds) */
     }
+    static int oldPace = -1; if (oldPace < 0) { char e[8]; oldPace = GetEnvironmentVariableA("RB_OLDPACE", e, sizeof e) > 0; }
+    if (oldPace) { *EMU_NO_FRAME_LIMIT = 0; QueryPerformanceCounter(&g_tPace0); g_tPace1 = g_tPace0; IDXGISwapChain_Present(g_natSc, 1, 0); QueryPerformanceCounter(&g_tPres1); return; }
     *EMU_NO_FRAME_LIMIT = 1;
     QueryPerformanceCounter(&g_tPace0);
     if (!(g_sxFast & 2)) FramePace(paced ? 62 : 60);  /* our clock; with the screen pacing it, only a safety limit */
@@ -933,7 +936,8 @@ static int NatFrame(void) {
 /* the emulator's own Present (IDirect3DDevice8, vtable slot 15) is skipped while we present */
 static long (__stdcall* g_natRealPresent)(void*, const RECT*, const RECT*, HWND, const void*);
 static long __stdcall NatPresent(void* dev, const RECT* a, const RECT* b, HWND c, const void* d) {
-    if (g_natOn && g_natDev && !g_natFailed) return 0;
+    /* (still presented: our window covers it. Skipping it let the old device pile up frames
+       until the driver stopped everything for ~150 ms every few seconds) */
     return g_natRealPresent(dev, a, b, c, d);
 }
 static void NatHookPresent(void) {
