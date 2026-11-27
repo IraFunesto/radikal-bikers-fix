@@ -73,6 +73,22 @@ static void HudScale(void) {
     static unsigned at[HMAX]; static short bx0[HMAX], bx1[HMAX], by0[HMAX], by1[HMAX]; static int par[HMAX];
     unsigned n = *POLY_COUNT, i = 0, k = 0; unsigned* L = POLY_LIST; float* F = (float*)L;
     if (n > POLY_CAP) return;
+    {   /* a screen whose background is a 4:3 picture (test screen, menus, attract pictures):
+           its lettering belongs to the picture, left as it is. (In a race the background is
+           the sky, much wider than the screen.) */
+        int lx0 = 32767, lx1 = -32767; unsigned q = 0;
+        while (q + 13 < n) {
+            unsigned j = q + 13;
+            for (;;) {
+                if (j >= n) break;
+                unsigned w = L[j]; j += 2;
+                if (F[q] < -1.0e6f) { int x = (short)(w >> 16); if (x < lx0) lx0 = x; if (x > lx1) lx1 = x; }
+                if (((w >> 1) ^ w) & 0x4000) break;
+            }
+            q = j;
+        }
+        if (lx0 >= -300 && lx1 <= 300 && lx1 - lx0 >= 560) return;
+    }
     while (i + 13 < n) {
         unsigned j = i + 13; int x0 = 32767, x1 = -32767, y0 = 32767, y1 = -32767;
         for (;;) {
