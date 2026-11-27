@@ -959,12 +959,27 @@ static void __cdecl RenderWrapper(void) {
     PolyDump();
     PolyLog();
     ExtendSky();
+    {   /* test (RB_FRAMELOG=<file>): frames that came late, whichever renderer */
+        static HANDLE f = (HANDLE)-2; static LARGE_INTEGER fq, last;
+        if (f == (HANDLE)-2) { char p[MAX_PATH]; f = NULL; if (GetEnvironmentVariableA("RB_FRAMELOG", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (f == INVALID_HANDLE_VALUE) f = NULL; QueryPerformanceFrequency(&fq); }
+        if (f) {
+            LARGE_INTEGER t; QueryPerformanceCounter(&t);
+            if (last.QuadPart) {
+                int us = (int)((t.QuadPart - last.QuadPart) * 1000000 / fq.QuadPart);
+                if (us > 20000) { char m[48]; DWORD w; int l = wsprintfA(m, "%u late %d us\r\n", GetTickCount(), us); WriteFile(f, m, l, &w, NULL); }
+            }
+            last = t;
+        }
+    }
     if (g_texRepN) TexPending();
     TexPalWatch();
     TexMapTick();
     TexExtractTick();
     if (g_natOn) NatHookPresent();
-    if (!(g_natOn && NatFrame())) ((void (__cdecl*)(void))RENDER_FUNC)();   /* our renderer, or the emulator's */
+    if (!(g_natOn && NatFrame())) {                   /* our renderer, or the emulator's */
+        ((void (__cdecl*)(void))RENDER_FUNC)();
+        if (!(g_sxFast & 2)) { *EMU_NO_FRAME_LIMIT = 1; FramePace(60); }
+    }
     int n = g_bandN;
     void** dev = *(void***)0x0B5CB814u;
     if (n && dev) {                              /* IDirect3DDevice8::Clear(target) on the bands */

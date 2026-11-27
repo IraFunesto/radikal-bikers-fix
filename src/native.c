@@ -56,7 +56,7 @@ static unsigned long long g_natXfHash[128];             /* palette contents the 
 static float g_natIdxW[128][256];                       /* how often each colour index is used with each painted palette */
 static int g_natFailed;
 /* test keys (while playing): F9 polygon growth, F10 index-mix pictures, F11 edge-on strips, F8 exact corners; each press toggles */
-static int g_natKeys = 1;                       /* (polygon growth off by default) */
+static int g_natKeys = 1 | 8;                   /* (polygon growth and exact corners off by default) */
 static int g_natTestKeys;                       /* [Debug] TestKeys=1 */
 /* [Video] options (launcher): antialiasing samples, vsync, refresh rate (0 = the desktop's) */
 static int g_natMsaa, g_natVsync = 1, g_natHz;
@@ -668,6 +668,22 @@ static void NatCornerAdjust(float* x, float* y) {
    times): one clock, no judder, no tearing. Other refresh rates: the game's timer, vsync per
    refresh. Without vsync: the game's timer, shown at once. */
 #define EMU_NO_FRAME_LIMIT ((volatile int*)0x0B5CA570)
+/* Our own 60 frames a second. The emulator's limiter counts whole milliseconds and makes up
+   for it with a skipped frame every 250 ms (a small regular hitch, with either renderer):
+   it stays off, and this waits to the microsecond instead. */
+static void FramePace(int hzCap) {
+    static LARGE_INTEGER fq, next;
+    if (!fq.QuadPart) { QueryPerformanceFrequency(&fq); timeBeginPeriod(1); }
+    LONGLONG period = fq.QuadPart / hzCap;
+    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    if (!next.QuadPart || now.QuadPart - next.QuadPart > period * 3) next.QuadPart = now.QuadPart;
+    else while (now.QuadPart < next.QuadPart) {
+        LONGLONG left = (next.QuadPart - now.QuadPart) * 1000 / fq.QuadPart;
+        if (left >= 2) Sleep(1); else Sleep(0);
+        QueryPerformanceCounter(&now);
+    }
+    next.QuadPart += period;
+}
 static void NatPresentPaced(void) {
     static DWORD lastCheck; static int hz;
     DWORD now = GetTickCount();
@@ -684,8 +700,21 @@ static void NatPresentPaced(void) {
         float per = (float)hz / n;
         if (per > 58.5f && per < 61.5f) { interval = n; paced = 1; } else interval = 1;
     }
-    *EMU_NO_FRAME_LIMIT = paced;                      /* (the game's own limiter only when the screen does not pace it) */
+    *EMU_NO_FRAME_LIMIT = 1;
+    if (!(g_sxFast & 2)) FramePace(paced ? 62 : 60);  /* our clock; with the screen pacing it, only a safety limit */
     IDXGISwapChain_Present(g_natSc, interval, 0);
+    {   /* test (RB_HITCHLOG=<file>): frames that came late */
+        static HANDLE f = (HANDLE)-2; static LARGE_INTEGER fq, last;
+        if (f == (HANDLE)-2) { char p[MAX_PATH]; f = NULL; if (GetEnvironmentVariableA("RB_HITCHLOG", p, sizeof p)) f = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (f == INVALID_HANDLE_VALUE) f = NULL; QueryPerformanceFrequency(&fq); }
+        if (f) {
+            LARGE_INTEGER t; QueryPerformanceCounter(&t);
+            if (last.QuadPart) {
+                int us = (int)((t.QuadPart - last.QuadPart) * 1000000 / fq.QuadPart);
+                if (us > 20000) { char m[64]; DWORD w; int l = wsprintfA(m, "%u late %d us hz %d paced %d\r\n", GetTickCount(), us, hz, paced); WriteFile(f, m, l, &w, NULL); }
+            }
+            last = t;
+        }
+    }
 }
 
 /* the frame: instead of the emulator's renderer (RENDER_FUNC) */
