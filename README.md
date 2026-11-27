@@ -20,6 +20,10 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - Antialiasing 2×, 4× o 8×, frequenza dello schermo a scelta e VSync dal launcher.
 - 60 fps costanti: il limitatore dell'emulatore saltava un fotogramma ogni 250 ms ed è sostituito da uno preciso; su schermi a 60, 120 o 240 Hz con VSync il ritmo lo dà lo schermo stesso.
 - Correzioni di immagine: niente righe sui volti dei personaggi, niente giunture tra le texture, le schermate di presentazione (titolo, power-up) mostrate una volta sola al centro.
+- HUD regolabile: dimensione dal 50 al 150% e posizione del punteggio e del contagiri (originale, angoli dello schermo in alto o in basso, in basso). Menu e schermate dei risultati restano come nel gioco.
+
+**Salvataggi**
+- Salva e carica la partita in qualsiasi momento: 3 slot, da un menu in gioco usabile anche col joypad (F1 o R3, riassegnabili). Gli stati restano anche dopo aver chiuso il gioco.
 
 **Launcher e controlli**
 - Nuovo launcher al posto della vecchia finestra di configurazione, in italiano o in inglese (casella in basso; in automatico segue la lingua di Windows).
@@ -94,6 +98,12 @@ Con il renderer nativo le varianti di colore vengono ricostruite sulla scheda vi
 
 Consiglio per l'upscaling (Real-ESRGAN ncnn): **UltraMix Balanced 4×** per ambienti e scritte, **realesrgan-x4plus** per i personaggi (le porzioni nelle righe 8-11 di `tiles.txt`, cioè numeri 132-191), dove UltraMix lascia la pelle granulosa.
 
+#### Salvataggi (salva stato)
+
+Durante il gioco premi **F1** (tastiera) o **R3** (pressione della levetta destra): il gioco si ferma e compare il menu con **Salva nello slot 1/2/3**, **Carica lo slot 1/2/3** e **Torna al gioco**. Ci si muove con croce direzionale, levetta o frecce; A, Invio o Spazio confermano; B, Esc o di nuovo F1/R3 chiudono. Il comando si può riassegnare nel launcher ("Menu salvataggi").
+
+Lo stato comprende tutta la scheda emulata e la posizione della musica. Viene scritto compresso nella cartella `salvataggi` del gioco (`savestates` con il launcher in inglese), circa 85 MB per slot, e si può caricare anche dopo aver riaperto il gioco. Serve il renderer nativo; durante il gioco collegato a un altro cabinato il menu non è disponibile.
+
 ### Gioco online
 
 1. Entrambi i PC devono avere **la stessa versione** di `DSOUND.dll`.
@@ -115,6 +125,8 @@ Consiglio per l'upscaling (Real-ESRGAN ncnn): **UltraMix Balanced 4×** per ambi
 | `[Video]` | `Antialiasing=0` | antialiasing del renderer nativo: 0, 2, 4 o 8 |
 | `[Video]` | `VSync=1` | 1 = sincronizzato con lo schermo (60 fps costanti) |
 | `[Video]` | `RefreshRate=0` | frequenza dello schermo in Hz durante il gioco (0 = quella di Windows) |
+| `[Video]` | `HudScale=100` | dimensione dell'HUD in percento (50-150) |
+| `[Video]` | `HudScorePos=0`, `HudRevPos=0` | posizione del punteggio e del contagiri: 0 originale, 1 angolo dello schermo in alto, 2 angolo in basso, 3 in basso |
 | `[Textures]` | `Replace=1` | usa le texture di `texture\sostituzioni` (0 = solo le originali) |
 | `[Textures]` | `MaxScale=2` | ingrandimento delle texture sostituite: 1 o 2 |
 | `[Textures]` | `MapLog=0` | 1 = annota in `texture_map.bin` quali colori usa ogni texture, per completare l'estrazione |
@@ -135,7 +147,7 @@ Serve [MinGW-w64](https://www.mingw-w64.org/) a 32 bit (`i686-w64-mingw32-gcc` n
 build.bat
 ```
 
-`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`), quindi si compila un solo file.
+`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `savestate.c`, `ssmenu.c`), quindi si compila un solo file.
 
 ### Come funziona, in breve
 
@@ -145,6 +157,7 @@ build.bat
 - `music.c`: lettore musicale esterno. Intercetta i comandi musicali che il 68020 manda al processore sonoro, lascia al processore sonoro gli effetti e suona la musica da file con un proprio buffer DirectSound.
 - `textures.c`: estrazione delle texture e caricamento delle immagini ingrandite.
 - `native.c`: renderer Direct3D 11. Legge la lista dei poligoni preparata dal DSP emulato e la disegna con la stessa prospettiva dell'hardware Gaelco, la memoria texture e le tavolozze del gioco, e le immagini ingrandite.
+- `savestate.c`, `ssmenu.c`: salvataggi. L'emulatore tiene tutta la scheda arcade nella sezione `.data` dell'eseguibile: uno stato ne è la copia, presa tra due fotogrammi; al caricamento restano intatti i pochi valori che appartengono all'avvio in corso (puntatori, dispositivi, timer). Il menu è disegnato dal renderer nativo.
 
 ### Avvertenze
 
@@ -169,6 +182,10 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - 2×, 4× or 8× antialiasing, refresh rate and VSync from the launcher.
 - Steady 60 fps: the emulator's limiter skipped a frame every 250 ms and is replaced by an exact one; on 60, 120 or 240 Hz screens with VSync the screen itself sets the pace.
 - Picture fixes: no lines across the characters' faces, no seams between textures, the attract screens (title, power-ups) shown once in the middle.
+- Adjustable HUD: size from 50 to 150% and position of the score panel and the rev counter (original, top or bottom screen corners, bottom). Menus and result screens stay as the game draws them.
+
+**Save states**
+- Save and load the game at any time: 3 slots, from an in-game menu that works with a gamepad too (F1 or R3, remappable). States are kept after the game is closed.
 
 **Launcher and controls**
 - New launcher in place of the old setup dialog, in Italian or English (box at the bottom; by default it follows the Windows language).
@@ -243,6 +260,12 @@ With the native renderer the colour variants are rebuilt on the GPU: even letter
 
 Upscaling tip (Real-ESRGAN ncnn): **UltraMix Balanced 4×** for scenery and lettering, **realesrgan-x4plus** for the characters (the parts in rows 8-11 of `tiles.txt`, numbers 132-191), where UltraMix leaves grainy skin.
 
+#### Save states
+
+While playing press **F1** (keyboard) or **R3** (right stick press): the game stops and a menu shows **Save to slot 1/2/3**, **Load slot 1/2/3** and **Back to the game**. Move with the d-pad, stick or arrows; A, Enter or Space confirm; B, Esc or F1/R3 again close it. The control can be remapped in the launcher ("Save-state menu").
+
+A state holds the whole emulated board and the music position. It is written compressed to the game's `savestates` folder (`salvataggi` with the launcher in Italian), about 85 MB per slot, and can be loaded after the game is restarted. It needs the native renderer; while linked to another cabinet the menu is not available.
+
 ### Online play
 
 1. Both PCs must have **the same version** of `DSOUND.dll`.
@@ -264,6 +287,8 @@ Upscaling tip (Real-ESRGAN ncnn): **UltraMix Balanced 4×** for scenery and lett
 | `[Video]` | `Antialiasing=0` | native renderer antialiasing: 0, 2, 4 or 8 |
 | `[Video]` | `VSync=1` | 1 = synced to the screen (steady 60 fps) |
 | `[Video]` | `RefreshRate=0` | screen refresh rate in Hz while playing (0 = the Windows one) |
+| `[Video]` | `HudScale=100` | HUD size in percent (50-150) |
+| `[Video]` | `HudScorePos=0`, `HudRevPos=0` | score panel and rev counter position: 0 original, 1 top screen corner, 2 bottom screen corner, 3 bottom |
 | `[Textures]` | `Replace=1` | use the textures in `textures\replacements` (0 = originals only) |
 | `[Textures]` | `MaxScale=2` | size of the replaced textures: 1 or 2 |
 | `[Textures]` | `MapLog=0` | 1 = record in `texture_map.bin` which colours each texture uses, to complete the extraction |
@@ -284,7 +309,7 @@ You need 32-bit [MinGW-w64](https://www.mingw-w64.org/) (`i686-w64-mingw32-gcc` 
 build.bat
 ```
 
-`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`), so only one file is compiled.
+`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `savestate.c`, `ssmenu.c`), so only one file is compiled.
 
 ### How it works, in short
 
@@ -294,6 +319,7 @@ build.bat
 - `music.c`: external music player. It intercepts the music commands the 68020 sends to the sound CPU, leaves the sound effects to the sound CPU, and plays the music from files with its own DirectSound buffer.
 - `textures.c`: texture extraction and loading of the enlarged pictures.
 - `native.c`: Direct3D 11 renderer. It reads the polygon list prepared by the emulated DSP and draws it with the same perspective as the Gaelco hardware, the game's texture memory and palettes, and the enlarged pictures.
+- `savestate.c`, `ssmenu.c`: save states. The emulator keeps the whole arcade board in the executable's `.data` section: a state is a copy of it, taken between two frames; on load the few values that belong to the current run (pointers, devices, timers) are left untouched. The menu is drawn by the native renderer.
 
 ### Disclaimer
 
