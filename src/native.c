@@ -834,6 +834,67 @@ static void NatPresentPaced(void) {
     }
 }
 
+/* Overlay (the save-state menu, short messages): a BGRA picture with premultiplied alpha,
+   drawn over the finished frame, centred; height = ovFrac of the screen. */
+static const unsigned* g_ovPix; static int g_ovW, g_ovH, g_ovDirty; static float g_ovFrac, g_ovY;
+static ID3D11Texture2D* g_ovTex; static ID3D11ShaderResourceView* g_ovSrv; static int g_ovTw, g_ovTh;
+static ID3D11VertexShader* g_ovVs; static ID3D11PixelShader* g_ovPs; static ID3D11BlendState* g_ovBlend;
+static ID3D11Buffer* g_ovCb; static ID3D11RasterizerState* g_ovRs; static int g_ovFailed;
+static const char g_ovHlsl[] =
+"cbuffer R : register(b0) { float4 rect; };\n"
+"Texture2D t : register(t0); SamplerState s : register(s0);\n"
+"struct V { float4 p : SV_Position; float2 uv : TEXCOORD; };\n"
+"V vs(uint id : SV_VertexID) { float2 q = float2(id & 1, id >> 1); V o; o.p = float4(rect.x + q.x * rect.z, rect.y - q.y * rect.w, 0, 1); o.uv = q; return o; }\n"
+"float4 ps(V i) : SV_Target { return t.Sample(s, i.uv); }\n";
+static void NatDrawOverlay(int w, int h) {
+    if (!g_ovPix || g_ovFailed) return;
+    if (!g_ovVs) {
+        HMODULE dc = LoadLibraryA("d3dcompiler_47.dll");
+        NatCompileFn compile = dc ? (NatCompileFn)GetProcAddress(dc, "D3DCompile") : NULL;
+        ID3DBlob *vb = NULL, *pb = NULL;
+        if (!compile || FAILED(compile(g_ovHlsl, sizeof g_ovHlsl - 1, "ov", NULL, NULL, "vs", "vs_4_0", 0, 0, &vb, NULL)) ||
+            FAILED(compile(g_ovHlsl, sizeof g_ovHlsl - 1, "ov", NULL, NULL, "ps", "ps_4_0", 0, 0, &pb, NULL))) { g_ovFailed = 1; return; }
+        ID3D11Device_CreateVertexShader(g_natDev, ID3D10Blob_GetBufferPointer(vb), ID3D10Blob_GetBufferSize(vb), NULL, &g_ovVs);
+        ID3D11Device_CreatePixelShader(g_natDev, ID3D10Blob_GetBufferPointer(pb), ID3D10Blob_GetBufferSize(pb), NULL, &g_ovPs);
+        D3D11_BLEND_DESC bd; memset(&bd, 0, sizeof bd);
+        bd.RenderTarget[0].BlendEnable = TRUE; bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE; bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD; bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE; bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; bd.RenderTarget[0].RenderTargetWriteMask = 15;
+        ID3D11Device_CreateBlendState(g_natDev, &bd, &g_ovBlend);
+        D3D11_BUFFER_DESC cd = { 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+        ID3D11Device_CreateBuffer(g_natDev, &cd, NULL, &g_ovCb);
+        D3D11_RASTERIZER_DESC rd; memset(&rd, 0, sizeof rd); rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+        ID3D11Device_CreateRasterizerState(g_natDev, &rd, &g_ovRs);
+    }
+    if (!g_ovTex || g_ovTw != g_ovW || g_ovTh != g_ovH) {
+        if (g_ovSrv) { ID3D11ShaderResourceView_Release(g_ovSrv); g_ovSrv = NULL; }
+        if (g_ovTex) { ID3D11Texture2D_Release(g_ovTex); g_ovTex = NULL; }
+        D3D11_TEXTURE2D_DESC td = { (UINT)g_ovW, (UINT)g_ovH, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+        if (FAILED(ID3D11Device_CreateTexture2D(g_natDev, &td, NULL, &g_ovTex))) return;
+        ID3D11Device_CreateShaderResourceView(g_natDev, (ID3D11Resource*)g_ovTex, NULL, &g_ovSrv);
+        g_ovTw = g_ovW; g_ovTh = g_ovH; g_ovDirty = 1;
+    }
+    if (g_ovDirty) { ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_ovTex, 0, NULL, g_ovPix, g_ovW * 4, 0); g_ovDirty = 0; }
+    float ph = g_ovFrac * 2.0f, pw = ph * g_ovW / g_ovH * h / w;               /* (NDC) */
+    float rect[4] = { -pw / 2, g_ovY + ph / 2, pw, ph };
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (SUCCEEDED(ID3D11DeviceContext_Map(g_natCtx, (ID3D11Resource*)g_ovCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, rect, 16); ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_ovCb, 0); }
+    D3D11_VIEWPORT vp = { 0, 0, (float)w, (float)h, 0, 1 };
+    ID3D11DeviceContext_OMSetRenderTargets(g_natCtx, 1, &g_natRtv, NULL);
+    ID3D11DeviceContext_RSSetViewports(g_natCtx, 1, &vp);
+    ID3D11DeviceContext_RSSetState(g_natCtx, g_ovRs);
+    ID3D11DeviceContext_IASetInputLayout(g_natCtx, NULL);
+    ID3D11DeviceContext_IASetPrimitiveTopology(g_natCtx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    ID3D11DeviceContext_VSSetShader(g_natCtx, g_ovVs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(g_natCtx, g_ovPs, NULL, 0);
+    ID3D11DeviceContext_VSSetConstantBuffers(g_natCtx, 0, 1, &g_ovCb);
+    ID3D11DeviceContext_PSSetShaderResources(g_natCtx, 0, 1, &g_ovSrv);
+    ID3D11DeviceContext_PSSetSamplers(g_natCtx, 0, 1, &g_natLinear);
+    float bf[4] = { 0, 0, 0, 0 };
+    ID3D11DeviceContext_OMSetBlendState(g_natCtx, g_ovBlend, bf, 0xffffffff);
+    ID3D11DeviceContext_Draw(g_natCtx, 4, 0);
+}
+
 /* the frame: instead of the emulator's renderer (RENDER_FUNC) */
 static int NatFrame(void) {
     if (g_natFailed) return 0;
@@ -1031,6 +1092,7 @@ static int NatFrame(void) {
         ID3D11DeviceContext_Draw(g_natCtx, runs[r].count, runs[r].first);
     }
     if (g_natMsTex) ID3D11DeviceContext_ResolveSubresource(g_natCtx, (ID3D11Resource*)g_natBack, 0, (ID3D11Resource*)g_natMsTex, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
+    NatDrawOverlay(w, h);
     NatPresentPaced();
     *POLY_COUNT = 0;                          /* as the emulator's renderer does: the DSP starts a new list */
     return 1;

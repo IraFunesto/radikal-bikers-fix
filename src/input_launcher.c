@@ -42,20 +42,20 @@
 #define INPUT_JMP_SITE       0x00408385   /* jmp  0x4027E0 (tail call) */
 
 /* ------------------------------------------------------------------ actions */
-enum { A_ACCEL, A_BRAKE, A_UP, A_VIEW, A_LEFT, A_RIGHT, A_START, A_COIN, A_PAUSE, NACT };
-static const int      kGameVk[NACT]  = { VK_LCONTROL, VK_LMENU, VK_DOWN, VK_SPACE, VK_LEFT, VK_RIGHT, '1', '5', 'P' };
+enum { A_ACCEL, A_BRAKE, A_UP, A_VIEW, A_LEFT, A_RIGHT, A_START, A_COIN, A_PAUSE, A_MENU, NACT };
+static const int      kGameVk[NACT]  = { VK_LCONTROL, VK_LMENU, VK_DOWN, VK_SPACE, VK_LEFT, VK_RIGHT, '1', '5', 'P', VK_F1 };
 static const wchar_t* kActNameIt[NACT] = { L"Accelera", L"Frena", L"Manubrio su", L"Cambia visuale",
-                                           L"Sterza a sinistra", L"Sterza a destra", L"Start", L"Gettone", L"Pausa" };
+                                           L"Sterza a sinistra", L"Sterza a destra", L"Start", L"Gettone", L"Pausa", L"Menu salvataggi" };
 static const wchar_t* kActNameEn[NACT] = { L"Accelerate", L"Brake", L"Handlebars up", L"Change view",
-                                           L"Steer left", L"Steer right", L"Start", L"Coin", L"Pause" };
+                                           L"Steer left", L"Steer right", L"Start", L"Coin", L"Pause", L"Save-state menu" };
 #define kActName (g_lang ? kActNameEn : kActNameIt)
 static const char*    kActKey[NACT]  = { "Accelerate", "Brake", "HandlebarsUp", "View", "Left", "Right",
-                                         "Start", "Coin", "Pause" };
+                                         "Start", "Coin", "Pause", "Menu" };
 
 /* gamepad codes: 1..23 logical (Xbox layout), 100+n raw button n of a generic pad */
 enum { P_NONE = 0, P_A = 1, P_B, P_X, P_Y, P_LB, P_RB, P_LT, P_RT, P_BACK, P_START, P_LS, P_RS,
        P_DUP, P_DDOWN, P_DLEFT, P_DRIGHT, P_GUIDE, P_TOUCH, P_SL = 20, P_SR, P_SU, P_SD };
-static const int kDefPad[NACT] = { P_RT, P_LT, P_A, P_Y, P_DLEFT, P_DRIGHT, P_START, P_BACK, P_NONE };
+static const int kDefPad[NACT] = { P_RT, P_LT, P_A, P_Y, P_DLEFT, P_DRIGHT, P_START, P_BACK, P_NONE, P_RS };
 
 static struct {
     int key[NACT], pad[NACT];
@@ -415,6 +415,11 @@ static DWORD WINAPI PadThread(LPVOID unused) {
             pauseNow |= GameHasFocus() && (GetAsyncKeyState(g_cfg.key[A_PAUSE]) & 0x8000);
         if (pauseNow && !pauseWas) PostGameKey('P');
         pauseWas = pauseNow;
+        /* the save-state menu */
+        static int menuWas;
+        int menuNow = PadDown(g_cfg.pad[A_MENU]) || (g_cfg.key[A_MENU] && GameHasFocus() && (GetAsyncKeyState(g_cfg.key[A_MENU]) & 0x8000));
+        if (menuNow && !menuWas) g_ssMenuReq = 1;
+        menuWas = menuNow;
         Sleep(4);
     }
     return 0;
@@ -443,7 +448,7 @@ static volatile unsigned char* TestKeys(void) {
 
 static SHORT WINAPI HookGetAsyncKeyState(int vk) {
     for (int a = 0; a < NACT; a++) {
-        if (kGameVk[a] != vk || a == A_PAUSE) continue;
+        if (kGameVk[a] != vk || a == A_PAUSE || a == A_MENU) continue;
         volatile unsigned char* tk = TestKeys();
         if (tk && tk[vk & 0xFF]) return (SHORT)0x8000;
         /* two copies on one PC: the keyboard drives the copy in front; a pad
@@ -1155,7 +1160,7 @@ static int RunLauncher(void) {
         LMake(L"STATIC", TR(L"Frequenza:", L"Refresh:"), 0, S(214), S(246), S(70), S(20), 0);
         L.hz = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(286), S(242), S(120), S(300), ID_HZ);
         L.vsync = LMake(L"BUTTON", L"VSync", BS_AUTOCHECKBOX | WS_TABSTOP, S(416), S(244), S(130), S(22), ID_VSYNC);
-        LMake(L"STATIC", TR(L"Dimensione HUD:", L"HUD size:"), 0, S(26), S(276), S(92), S(20), 0);
+        LMake(L"STATIC", TR(L"Scala HUD:", L"HUD size:"), 0, S(26), S(276), S(92), S(20), 0);
         L.hud = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(272), S(80), S(300), ID_HUD);
         for (int i = 5; i <= 15; i++) { wchar_t v2[16]; wsprintfW(v2, L"%d%%", i * 10); SendMessageW(L.hud, CB_ADDSTRING, 0, (LPARAM)v2); }
         LMake(L"STATIC", TR(L"(punteggio, tempo, contagiri e scritte)", L"(score, time, rev counter and lettering)"), 0, S(214), S(276), S(320), S(20), 0);

@@ -929,6 +929,32 @@ static void MusPlay(int id) {
     LeaveCriticalSection(&g_musLock);
 }
 
+/* save states: where the music is, kept with the board's state */
+typedef struct {
+    int cur, next, qn, q[MUS_QMAX], cands, candF[MUS_CANDS], candI[MUS_CANDS], ahead, waiting, chanVol;
+    DWORD curPos, nextAt; LONGLONG curCmd, nextCmd, gamePos;
+} MusState;
+static void MusStateSave(MusState* m) {
+    EnterCriticalSection(&g_musLock);
+    m->cur = g_musCur; m->next = g_musNext; m->qn = g_musQn; memcpy(m->q, g_musQ, sizeof m->q);
+    m->cands = g_cands; memcpy(m->candF, g_candF, sizeof m->candF); memcpy(m->candI, g_candI, sizeof m->candI);
+    m->ahead = g_musAhead; m->waiting = g_musWaiting; m->chanVol = g_musChanVol;
+    m->curPos = g_musCurPos; m->nextAt = g_musNextAt; m->curCmd = g_musCurCmd; m->nextCmd = g_musNextCmd;
+    m->gamePos = g_musGamePos ? g_musGamePos() : 0;
+    LeaveCriticalSection(&g_musLock);
+}
+static void MusStateLoad(const MusState* m) {
+    EnterCriticalSection(&g_musLock);
+    LONGLONG d = (g_musGamePos ? g_musGamePos() : 0) - m->gamePos;     /* (the sound CPU's audio count is ours, it went on) */
+    g_musCur = m->cur; g_musNext = m->next; g_musQn = m->qn; memcpy(g_musQ, m->q, sizeof m->q);
+    g_cands = m->cands; memcpy(g_candF, m->candF, sizeof m->candF); memcpy(g_candI, m->candI, sizeof m->candI);
+    g_musAhead = m->ahead; g_musWaiting = 0; g_musChanVol = m->chanVol;
+    g_musCurPos = m->curPos; g_musNextAt = m->nextAt; g_musCurCmd = m->curCmd + d; g_musNextCmd = m->nextCmd + d;
+    g_musLastCmdTick = GetTickCount();
+    if (g_musCur >= 0) g_musCutReq = 1; else if (g_musNext < 0) g_musStopReq = 1;
+    LeaveCriticalSection(&g_musLock);
+}
+
 static void MusStop(void) {
     EnterCriticalSection(&g_musLock);
     g_cands = 0; g_musAhead = 0; g_musQn = 0;

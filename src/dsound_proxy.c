@@ -950,8 +950,11 @@ static void PolyDump(void) {
 }
 
 #include "native.c"
+#include "savestate.c"
+static void SsMenuFrame(void);          /* ssmenu.c */
 
 static void __cdecl RenderWrapper(void) {
+    SsTick();
     SxTick();
     if (g_cullTest) CullTestScan();
     DropRiskyPolys();
@@ -990,6 +993,7 @@ static void __cdecl RenderWrapper(void) {
     TexMapTick();
     TexExtractTick();
     if (g_natOn) NatHookPresent();
+    SsMenuFrame();                               /* the save-state menu, when asked for (the game waits) */
     g_natActive = g_natOn && NatFrame();
     if (!g_natActive) {                                /* our renderer, or the emulator's */
         ((void (__cdecl*)(void))RENDER_FUNC)();
@@ -1717,6 +1721,7 @@ static void NpcPreviewFrame(void) {
 #ifndef LIVE_PATCH
 #include "link.c"
 #include "input_launcher.c"
+#include "ssmenu.c"
 #endif
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
