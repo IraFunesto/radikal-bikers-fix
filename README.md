@@ -16,6 +16,10 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - Qualsiasi risoluzione e rapporto d'aspetto (16:9, 21:9, 32:9…) senza stiramenti: l'immagine viene allargata, non deformata.
 - Rapporto d'aspetto a scelta con bande nere (per esempio 21:9 su uno schermo 1920×1080).
 - Schermo intero, finestra o finestra senza bordi, sul monitor che scegli.
+- Renderer nativo Direct3D 11 (predefinito): disegna il gioco al posto dell'emulatore, con le texture HD sulla scheda video e senza cali.
+- Antialiasing 2×, 4× o 8×, frequenza dello schermo a scelta e VSync dal launcher.
+- 60 fps costanti: il limitatore dell'emulatore saltava un fotogramma ogni 250 ms ed è sostituito da uno preciso; su schermi a 60, 120 o 240 Hz con VSync il ritmo lo dà lo schermo stesso.
+- Correzioni di immagine: niente righe sui volti dei personaggi, niente giunture tra le texture, le schermate di presentazione (titolo, power-up) mostrate una volta sola al centro.
 
 **Launcher e controlli**
 - Nuovo launcher al posto della vecchia finestra di configurazione, in italiano o in inglese (casella in basso; in automatico segue la lingua di Windows).
@@ -84,7 +88,11 @@ Le texture del gioco si possono sostituire con versioni rifatte o ingrandite (pe
 3. Ingrandisci o ritocca le tessere che vuoi **senza cambiare il nome**, in PNG quadrato multiplo di 256 (512 × 512 per 2×, 1024 × 1024 per 4×), e mettile in `texture\sostituzioni` (o `textures\replacements`). La trasparenza viene dal canale alfa: opaco da 128 in su.
 4. Avvia il gioco: le tessere presenti vengono usate al posto delle originali. Quelle che mancano restano originali.
 
-Il gioco è un programma a 32 bit, quindi le texture vengono usate al massimo a 2× (le immagini 4× vengono ridotte a 2× con una media). Una texture appena caricata può comparire originale per un istante, finché la sua immagine non è pronta: così il gioco non scatta.
+Il gioco è un programma a 32 bit, quindi le texture vengono usate al massimo a 2× (le immagini 4× vengono ridotte a 2× con una media). Tutte le immagini vengono caricate all'avvio, quindi durante il gioco non ci sono cali.
+
+Con il renderer nativo le varianti di colore vengono ricostruite sulla scheda video: anche le scritte e i personaggi disegnati con tavolozze molto diverse da quella dell'immagine ingrandita restano nitidi e con i colori esatti.
+
+Consiglio per l'upscaling (Real-ESRGAN ncnn): **UltraMix Balanced 4×** per ambienti e scritte, **realesrgan-x4plus** per i personaggi (le porzioni nelle righe 8-11 di `tiles.txt`, cioè numeri 132-191), dove UltraMix lascia la pelle granulosa.
 
 ### Gioco online
 
@@ -104,6 +112,9 @@ Il gioco è un programma a 32 bit, quindi le texture vengono usate al massimo a 
 | `[Audio]` | `WholeTracks=1` | usa le colonne sonore intere `brano_*.wav` (0 = solo i frammenti) |
 | `[Audio]` | `MusicVolume=100` | volume della musica in percento, da 0 a 200 |
 | `[Video]` | `Renderer=native` | `native`: renderer Direct3D 11 proprio (più fluido, texture HD sulla scheda video); `original`: quello dell'emulatore |
+| `[Video]` | `Antialiasing=0` | antialiasing del renderer nativo: 0, 2, 4 o 8 |
+| `[Video]` | `VSync=1` | 1 = sincronizzato con lo schermo (60 fps costanti) |
+| `[Video]` | `RefreshRate=0` | frequenza dello schermo in Hz durante il gioco (0 = quella di Windows) |
 | `[Textures]` | `Replace=1` | usa le texture di `texture\sostituzioni` (0 = solo le originali) |
 | `[Textures]` | `MaxScale=2` | ingrandimento delle texture sostituite: 1 o 2 |
 | `[Textures]` | `MapLog=0` | 1 = annota in `texture_map.bin` quali colori usa ogni texture, per completare l'estrazione |
@@ -111,6 +122,8 @@ Il gioco è un programma a 32 bit, quindi le texture vengono usate al massimo a 
 | `[Link]` | `Mode` | `udp` (altro PC) oppure `local` (altra copia sullo stesso PC) |
 | `[Link]` | `Port`, `Peer` | porta UDP e indirizzo dell'altro PC |
 | `[Link]` | `MaxLead` | quanti fotogrammi un cabinato può essere avanti all'altro (6 in rete, 2 in locale) |
+| `[Debug]` | `FrameLog=0` | 1 = scrive in `radikalb_frames.log` i fotogrammi in ritardo e dove è andato il tempo |
+| `[Debug]` | `TestKeys=0` | 1 = tasti di prova F8-F11 per confrontare le correzioni del renderer nativo |
 
 Il resto si imposta dal launcher.
 
@@ -122,7 +135,7 @@ Serve [MinGW-w64](https://www.mingw-w64.org/) a 32 bit (`i686-w64-mingw32-gcc` n
 build.bat
 ```
 
-`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`), quindi si compila un solo file.
+`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`), quindi si compila un solo file.
 
 ### Come funziona, in breve
 
@@ -130,6 +143,8 @@ build.bat
 - `input_launcher.c`: launcher, rimappatura dei comandi, joypad, finestre e monitor.
 - `link.c`: emulazione del chip seriale Gaelco. Le letture del chip nella ROM 68020 vengono deviate verso piccole routine, e il DLL scambia i byte tramite memoria condivisa (stesso PC) o UDP (rete). La sincronizzazione dei fotogrammi passa fuori banda, con un margine di anticipo, per restare a 60 fps anche con il ping.
 - `music.c`: lettore musicale esterno. Intercetta i comandi musicali che il 68020 manda al processore sonoro, lascia al processore sonoro gli effetti e suona la musica da file con un proprio buffer DirectSound.
+- `textures.c`: estrazione delle texture e caricamento delle immagini ingrandite.
+- `native.c`: renderer Direct3D 11. Legge la lista dei poligoni preparata dal DSP emulato e la disegna con la stessa prospettiva dell'hardware Gaelco, la memoria texture e le tavolozze del gioco, e le immagini ingrandite.
 
 ### Avvertenze
 
@@ -150,6 +165,10 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - Any resolution and aspect ratio (16:9, 21:9, 32:9…) without stretching: the picture is widened, not distorted.
 - Optional aspect ratio with black bars (for example 21:9 on a 1920×1080 screen).
 - Fullscreen, windowed or borderless window, on the monitor you choose.
+- Native Direct3D 11 renderer (default): it draws the game instead of the emulator, with the HD textures on the GPU and no frame drops.
+- 2×, 4× or 8× antialiasing, refresh rate and VSync from the launcher.
+- Steady 60 fps: the emulator's limiter skipped a frame every 250 ms and is replaced by an exact one; on 60, 120 or 240 Hz screens with VSync the screen itself sets the pace.
+- Picture fixes: no lines across the characters' faces, no seams between textures, the attract screens (title, power-ups) shown once in the middle.
 
 **Launcher and controls**
 - New launcher in place of the old setup dialog, in Italian or English (box at the bottom; by default it follows the Windows language).
@@ -218,7 +237,11 @@ The game's textures can be replaced with remade or enlarged versions (for exampl
 3. Enlarge or retouch the tiles you want **without renaming them**, as square PNGs that are a multiple of 256 (512 × 512 for 2×, 1024 × 1024 for 4×), and put them in `textures\replacements` (or `texture\sostituzioni`). Transparency comes from the alpha channel: opaque from 128 up.
 4. Start the game: the tiles that are there are used instead of the original ones. Missing ones stay original.
 
-The game is a 32-bit program, so textures are used at 2× at most (4× pictures are averaged down to 2×). A texture that has just been loaded may show the original for a moment until its picture is ready: that way the game does not stutter.
+The game is a 32-bit program, so textures are used at 2× at most (4× pictures are averaged down to 2×). All pictures are loaded at start, so there are no drops while playing.
+
+With the native renderer the colour variants are rebuilt on the GPU: even lettering and characters drawn with palettes very different from the enlarged picture's stay sharp and with exact colours.
+
+Upscaling tip (Real-ESRGAN ncnn): **UltraMix Balanced 4×** for scenery and lettering, **realesrgan-x4plus** for the characters (the parts in rows 8-11 of `tiles.txt`, numbers 132-191), where UltraMix leaves grainy skin.
 
 ### Online play
 
@@ -238,6 +261,9 @@ The game is a 32-bit program, so textures are used at 2× at most (4× pictures 
 | `[Audio]` | `WholeTracks=1` | use the whole soundtracks `brano_*.wav` (0 = pieces only) |
 | `[Audio]` | `MusicVolume=100` | music volume in percent, 0 to 200 |
 | `[Video]` | `Renderer=native` | `native`: own Direct3D 11 renderer (smoother, HD textures on the GPU); `original`: the emulator's |
+| `[Video]` | `Antialiasing=0` | native renderer antialiasing: 0, 2, 4 or 8 |
+| `[Video]` | `VSync=1` | 1 = synced to the screen (steady 60 fps) |
+| `[Video]` | `RefreshRate=0` | screen refresh rate in Hz while playing (0 = the Windows one) |
 | `[Textures]` | `Replace=1` | use the textures in `textures\replacements` (0 = originals only) |
 | `[Textures]` | `MaxScale=2` | size of the replaced textures: 1 or 2 |
 | `[Textures]` | `MapLog=0` | 1 = record in `texture_map.bin` which colours each texture uses, to complete the extraction |
@@ -245,6 +271,8 @@ The game is a 32-bit program, so textures are used at 2× at most (4× pictures 
 | `[Link]` | `Mode` | `udp` (other PC) or `local` (other copy on the same PC) |
 | `[Link]` | `Port`, `Peer` | UDP port and address of the other PC |
 | `[Link]` | `MaxLead` | how many frames one cabinet may run ahead of the other (6 online, 2 local) |
+| `[Debug]` | `FrameLog=0` | 1 = write the late frames and where their time went to `radikalb_frames.log` |
+| `[Debug]` | `TestKeys=0` | 1 = F8-F11 test keys to compare the native renderer's fixes |
 
 Everything else is set in the launcher.
 
@@ -256,7 +284,7 @@ You need 32-bit [MinGW-w64](https://www.mingw-w64.org/) (`i686-w64-mingw32-gcc` 
 build.bat
 ```
 
-`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`), so only one file is compiled.
+`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`), so only one file is compiled.
 
 ### How it works, in short
 
@@ -264,6 +292,8 @@ build.bat
 - `input_launcher.c`: launcher, control remapping, gamepads, windows and monitors.
 - `link.c`: emulation of the Gaelco serial chip. The chip reads in the 68020 ROM are redirected to small routines, and the DLL exchanges the bytes through shared memory (same PC) or UDP (network). Frame sync travels out of band, with a lead margin, to stay at 60 fps even with ping.
 - `music.c`: external music player. It intercepts the music commands the 68020 sends to the sound CPU, leaves the sound effects to the sound CPU, and plays the music from files with its own DirectSound buffer.
+- `textures.c`: texture extraction and loading of the enlarged pictures.
+- `native.c`: Direct3D 11 renderer. It reads the polygon list prepared by the emulated DSP and draws it with the same perspective as the Gaelco hardware, the game's texture memory and palettes, and the enlarged pictures.
 
 ### Disclaimer
 
