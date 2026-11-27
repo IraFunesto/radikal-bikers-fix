@@ -959,6 +959,7 @@ static void __cdecl RenderWrapper(void) {
     PolyDump();
     PolyLog();
     ExtendSky();
+    HudScale();
     /* frame log ([Debug] FrameLog=1 -> radikalb_frames.log, or RB_FRAMELOG=<file>): each frame that
        came late, and where its time went (the game's emulation, our drawing, the 60 fps wait,
        the screen's vsync) */
@@ -1745,6 +1746,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             g_natMsaa = GetPrivateProfileIntA("Video", "Antialiasing", 0, ni);
             g_natVsync = GetPrivateProfileIntA("Video", "VSync", 1, ni) != 0;
             g_natHz = GetPrivateProfileIntA("Video", "RefreshRate", 0, ni);
+            g_hudScale = GetPrivateProfileIntA("Video", "HudScale", 100, ni);
+            if (GetEnvironmentVariableA("RB_HUD", v, sizeof v)) g_hudScale = atoi(v);
+            if (g_hudScale < 30 || g_hudScale > 200) g_hudScale = 100;
             g_natTestKeys = GetPrivateProfileIntA("Debug", "TestKeys", 0, ni) != 0;
             if (GetEnvironmentVariableA("RB_KEYS", v, sizeof v)) g_natTestKeys = 1; }
         InstallDrawDistHook();

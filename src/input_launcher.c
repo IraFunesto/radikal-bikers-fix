@@ -528,12 +528,12 @@ static void PadName(int c, wchar_t* out, int n) {
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
        ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG, ID_EXTRACT,
-       ID_TEXEXTRACT, ID_NATIVE, ID_AA, ID_HZ, ID_VSYNC, ID_KEY0 = 200, ID_PAD0 = 300 };
+       ID_TEXEXTRACT, ID_NATIVE, ID_AA, ID_HZ, ID_VSYNC, ID_HUD, ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
     HWND wnd, res, full, win, steer, dz, padname, hint, keyBtn[NACT], padBtn[NACT];
     HWND lkId, lkMode, lkPeer, lkPort, lkInfo, lkPeerLbl, lkPortLbl;
-    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native, aa, hz, vsync;
+    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native, aa, hz, vsync, hud;
     int hzList[24], nhz;
     int nmon; RECT monRc[8]; char monName[8][40];
     HFONT font, bold;
@@ -819,6 +819,7 @@ static void LFillControls(void) {
     SendMessageW(L.native, BM_SETCHECK, g_natOn ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(L.aa, CB_SETCURSEL, g_natMsaa >= 8 ? 3 : g_natMsaa >= 4 ? 2 : g_natMsaa >= 2 ? 1 : 0, 0);
     SendMessageW(L.vsync, BM_SETCHECK, g_natVsync ? BST_CHECKED : BST_UNCHECKED, 0);
+    { int hi = (g_hudScale + 5) / 10 - 5; if (hi < 0) hi = 0; if (hi > 10) hi = 10; SendMessageW(L.hud, CB_SETCURSEL, hi, 0); }
     LFillRefresh();
     SendMessageW(L.aspect, CB_SETCURSEL, g_cfg.aspect, 0);
     SendMessageW(L.mon, CB_RESETCONTENT, 0, 0);
@@ -856,6 +857,7 @@ static void LReadControls(void) {
     g_natVsync = SendMessageW(L.vsync, BM_GETCHECK, 0, 0) == BST_CHECKED;
     { int h2 = (int)SendMessageW(L.hz, CB_GETCURSEL, 0, 0); g_natHz = h2 > 0 && h2 <= L.nhz ? L.hzList[h2 - 1] : 0; }
     PutInt("Video", "Antialiasing", g_natMsaa); PutInt("Video", "VSync", g_natVsync); PutInt("Video", "RefreshRate", g_natHz);
+    { int hi = (int)SendMessageW(L.hud, CB_GETCURSEL, 0, 0); if (hi >= 0) g_hudScale = (hi + 5) * 10; PutInt("Video", "HudScale", g_hudScale); }
     WritePrivateProfileStringA("Video", "Renderer", g_natOn ? "native" : "original", g_ini);
     int a = (int)SendMessageW(L.aspect, CB_GETCURSEL, 0, 0); g_cfg.aspect = a >= 0 && a < NASPECT ? a : 0;
     int mi = (int)SendMessageW(L.mon, CB_GETCURSEL, 0, 0);
@@ -1083,7 +1085,7 @@ static int RunLauncher(void) {
     float k = dpi / 96.0f;
 #define S(v) ((int)((v) * k + 0.5f))
     const int LK = 118;                     /* height of the link group */
-    const int V = 188;                      /* extra height of the video group (+ music, texture, renderer and picture rows) */
+    const int V = 218;                      /* extra height of the video group (+ music, texture, renderer, picture and HUD rows) */
     int W = S(560), rowH = S(30), top = S(204 + LK + V), H = top + NACT * rowH + S(118);
     RECT r = { 0, 0, W, H };
     DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
@@ -1149,6 +1151,10 @@ static int RunLauncher(void) {
         LMake(L"STATIC", TR(L"Frequenza:", L"Refresh:"), 0, S(214), S(246), S(70), S(20), 0);
         L.hz = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(286), S(242), S(120), S(300), ID_HZ);
         L.vsync = LMake(L"BUTTON", L"VSync", BS_AUTOCHECKBOX | WS_TABSTOP, S(416), S(244), S(130), S(22), ID_VSYNC);
+        LMake(L"STATIC", TR(L"Dimensione HUD:", L"HUD size:"), 0, S(26), S(276), S(92), S(20), 0);
+        L.hud = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(272), S(80), S(300), ID_HUD);
+        for (int i = 5; i <= 15; i++) { wchar_t v2[16]; wsprintfW(v2, L"%d%%", i * 10); SendMessageW(L.hud, CB_ADDSTRING, 0, (LPARAM)v2); }
+        LMake(L"STATIC", TR(L"(punteggio, tempo, contagiri e scritte)", L"(score, time, rev counter and lettering)"), 0, S(214), S(276), S(320), S(20), 0);
     }
 
     t = LMake(L"BUTTON", TR(L"Collegamento tra due cabinati (gioco in rete)", L"Link between two cabinets (two-player)"), BS_GROUPBOX, S(12), S(100 + V), S(536), S(LK - 8), 0);

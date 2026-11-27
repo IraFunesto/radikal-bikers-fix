@@ -55,6 +55,70 @@ static int g_natHdOn, g_natHdK;
 static unsigned long long g_natXfHash[128];             /* palette contents the transforms were made for */
 static float g_natIdxW[128][256];                       /* how often each colour index is used with each painted palette */
 static int g_natFailed;
+
+/* HUD size ([Video] HudScale, percent). The HUD and the lettering are flat polygons drawn in
+   front (negative z0; the sky layers are far further back). Touching ones make one element
+   (the score panel, X-LEFT, the rev counter, the arrow, a line of text); each element is scaled
+   toward the edge or corner of the 4:3 picture it sits at, so it stays in place. Full-screen
+   pictures are left alone. */
+static int g_hudScale = 100;
+static void HudScale(void) {
+    if (g_hudScale == 100 || g_hudScale <= 0) return;
+    enum { HMAX = 1024 };
+    static unsigned at[HMAX]; static short bx0[HMAX], bx1[HMAX], by0[HMAX], by1[HMAX]; static int par[HMAX];
+    unsigned n = *POLY_COUNT, i = 0, k = 0; unsigned* L = POLY_LIST; float* F = (float*)L;
+    if (n > POLY_CAP) return;
+    while (i + 13 < n) {
+        unsigned j = i + 13; int x0 = 32767, x1 = -32767, y0 = 32767, y1 = -32767;
+        for (;;) {
+            if (j >= n) return;
+            unsigned w = L[j]; j += 2;
+            int x = (short)(w >> 16), y = (int)((w & 0x3fff) << 18) >> 18;
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+            if (((w >> 1) ^ w) & 0x4000) break;
+        }
+        if (F[i] < 0.0f && F[i] > -1.0e6f && k < HMAX && x1 - x0 < 2000 && y1 - y0 < 2000) {
+            at[k] = i; bx0[k] = (short)x0; bx1[k] = (short)x1; by0[k] = (short)y0; by1[k] = (short)y1; par[k] = k; k++;
+        }
+        i = j;
+    }
+    /* elements: polygons whose boxes touch */
+    for (unsigned a = 0; a < k; a++) for (unsigned b = a + 1; b < k; b++) {
+        if (bx0[a] > bx1[b] + 3 || bx0[b] > bx1[a] + 3 || by0[a] > by1[b] + 3 || by0[b] > by1[a] + 3) continue;
+        int ra = a, rb = b; while (par[ra] != ra) ra = par[ra]; while (par[rb] != rb) rb = par[rb];
+        if (ra != rb) par[rb] = ra;
+    }
+    static short gx0[HMAX], gx1[HMAX], gy0[HMAX], gy1[HMAX];
+    for (unsigned a = 0; a < k; a++) { gx0[a] = 32767; gx1[a] = -32767; gy0[a] = 32767; gy1[a] = -32767; }
+    for (unsigned a = 0; a < k; a++) {
+        int r = a; while (par[r] != r) r = par[r]; par[a] = r;
+        if (bx0[a] < gx0[r]) gx0[r] = bx0[a]; if (bx1[a] > gx1[r]) gx1[r] = bx1[a];
+        if (by0[a] < gy0[r]) gy0[r] = by0[a]; if (by1[a] > gy1[r]) gy1[r] = by1[a];
+    }
+    float s = g_hudScale / 100.0f, is = 1.0f / s;
+    for (unsigned a = 0; a < k; a++) {
+        int r = par[a];
+        if (gx1[r] - gx0[r] > 345 || gy1[r] - gy0[r] > 260) continue;      /* a full-screen picture */
+        float cx = (gx0[r] + gx1[r]) * 0.5f, cy = (gy0[r] + gy1[r]) * 0.5f;
+        float ax = cx < -96 ? -288.0f : cx > 96 ? 288.0f : 0.0f, ay = cy > 72 ? 216.0f : cy < -72 ? -216.0f : 0.0f;
+        float* h = F + at[a];
+        /* the texture planes follow: P(x, y) = A y + B x + C at the old position */
+        for (int p = 0; p < 3; p++) {
+            static const int ia[3] = { 1, 3, 5 }, ib[3] = { 2, 4, 6 }, ic[3] = { 7, 8, 9 };
+            float A = h[ia[p]], B = h[ib[p]];
+            h[ic[p]] += A * (ay - ay * is) + B * (ax - ax * is);
+            h[ia[p]] = A * is; h[ib[p]] = B * is;
+        }
+        for (unsigned j = at[a] + 13; j < n; j += 2) {
+            unsigned w = L[j];
+            int x = (short)(w >> 16), y = (int)((w & 0x3fff) << 18) >> 18;
+            int nx = (int)floorf(ax + (x - ax) * s + 0.5f), ny = (int)floorf(ay + (y - ay) * s + 0.5f);
+            if (ny < -8190) ny = -8190; if (ny > 8190) ny = 8190;
+            L[j] = ((unsigned)nx << 16) | (w & 0xC000) | ((unsigned)ny & 0x3fff);
+            if (((w >> 1) ^ w) & 0x4000) break;
+        }
+    }
+}
 static int g_natActive;                         /* this frame was drawn by us */
 /* test keys (while playing): F9 polygon growth, F10 index-mix pictures, F11 edge-on strips, F8 exact corners; each press toggles */
 static int g_natKeys = 1 | 8;                   /* (polygon growth and exact corners off by default) */
@@ -751,7 +815,7 @@ static int NatFrame(void) {
                 }
             }
         }
-        if (on) { memcpy(POLY_LIST, rl, rn * 4); *POLY_COUNT = rn; memcpy((void*)TEX_PALS, rp, sizeof rp); }
+        if (on) { memcpy(POLY_LIST, rl, rn * 4); *POLY_COUNT = rn; memcpy((void*)TEX_PALS, rp, sizeof rp); HudScale(); }
     }
     {   /* test (RB_POLYDUMP=<dir>): the frame's polygons and palettes every 2.5 s */
         static int on = -1; static char dir[MAX_PATH]; static DWORD last;
@@ -938,6 +1002,8 @@ static long (__stdcall* g_natRealPresent)(void*, const RECT*, const RECT*, HWND,
 static long __stdcall NatPresent(void* dev, const RECT* a, const RECT* b, HWND c, const void* d) {
     /* (still presented: our window covers it. Skipping it let the old device pile up frames
        until the driver stopped everything for ~150 ms every few seconds) */
+    static int skip = -1; if (skip < 0) skip = GetEnvironmentVariableA("RB_D8SKIP", NULL, 0) > 0;
+    if (skip && g_natOn && g_natDev && !g_natFailed) return 0;
     return g_natRealPresent(dev, a, b, c, d);
 }
 static void NatHookPresent(void) {
