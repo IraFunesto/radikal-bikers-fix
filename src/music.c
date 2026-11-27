@@ -944,6 +944,18 @@ static void MusStateSave(MusState* m) {
     LeaveCriticalSection(&g_musLock);
 }
 static void MusStateLoad(const MusState* m) {
+    /* (after a restart the player has not been started yet, and the whole soundtracks may
+       still be loading: get both ready, as the game's first music command would) */
+    if (g_musOn && (m->cur >= 0 || m->next >= 0)) {
+        int segs = m->cur >= 256 || m->next >= 256;
+        for (int i = 0; i < m->qn; i++) segs |= m->q[i] >= 256;
+        DWORD t = GetTickCount();
+        while (segs && !g_musSongsReady && GetTickCount() - t < 8000) Sleep(10);
+        if (m->cur >= 0 && m->cur < 256) MusLoad(m->cur);
+        if (m->next >= 0 && m->next < 256) MusLoad(m->next);
+        for (int i = 0; i < m->qn; i++) if (m->q[i] >= 0 && m->q[i] < 256) MusLoad(m->q[i]);
+        MusStart();
+    }
     EnterCriticalSection(&g_musLock);
     LONGLONG d = (g_musGamePos ? g_musGamePos() : 0) - m->gamePos;     /* (the sound CPU's audio count is ours, it went on) */
     g_musCur = m->cur; g_musNext = m->next; g_musQn = m->qn; memcpy(g_musQ, m->q, sizeof m->q);
