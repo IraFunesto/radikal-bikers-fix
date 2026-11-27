@@ -1749,6 +1749,9 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             g_hudScale = GetPrivateProfileIntA("Video", "HudScale", 100, ni);
             if (GetEnvironmentVariableA("RB_HUD", v, sizeof v)) g_hudScale = atoi(v);
             if (g_hudScale < 30 || g_hudScale > 200) g_hudScale = 100;
+            g_hudScorePos = GetPrivateProfileIntA("Video", "HudScorePos", 0, ni) & 3;
+            g_hudRevPos = GetPrivateProfileIntA("Video", "HudRevPos", 0, ni) & 3;
+            if (GetEnvironmentVariableA("RB_HUDPOS", v, sizeof v)) { g_hudScorePos = (v[0] - '0') & 3; g_hudRevPos = (v[1] - '0') & 3; }
             g_natTestKeys = GetPrivateProfileIntA("Debug", "TestKeys", 0, ni) != 0;
             if (GetEnvironmentVariableA("RB_KEYS", v, sizeof v)) g_natTestKeys = 1; }
         InstallDrawDistHook();
