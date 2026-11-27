@@ -958,8 +958,8 @@ static void __cdecl RenderWrapper(void) {
     DropBrokenPolys();
     PolyDump();
     PolyLog();
+    HudScale();                                  /* (before the sky is repeated: a 4:3 menu background must still look 4:3) */
     ExtendSky();
-    HudScale();
     /* frame log ([Debug] FrameLog=1 -> radikalb_frames.log, or RB_FRAMELOG=<file>): each frame that
        came late, and where its time went (the game's emulation, our drawing, the 60 fps wait,
        the screen's vsync) */
