@@ -116,6 +116,18 @@ static void HudScale(void) {
         if (bx0[a] < gx0[r]) gx0[r] = bx0[a]; if (bx1[a] > gx1[r]) gx1[r] = bx1[a];
         if (by0[a] < gy0[r]) gy0[r] = by0[a]; if (by1[a] > gy1[r]) gy1[r] = by1[a];
     }
+    {   /* Lettering that covers much of the picture is not the race HUD: the results after a
+           delivery (panels made of many pieces), menus... left as the game draws them. The race
+           HUD covers about a quarter of the 4:3 picture. Back to scaling only after half a second
+           of little coverage (the panels slide in). */
+        static int bigScreen, calm;
+        long area = 0;
+        for (unsigned a = 0; a < k; a++)
+            if (par[a] == (int)a && gx1[a] - gx0[a] <= 345 && gy1[a] - gy0[a] <= 260) area += (long)(gx1[a] - gx0[a]) * (gy1[a] - gy0[a]);
+        if (area > 576L * 432 * 35 / 100) { bigScreen = 1; calm = 0; }
+        else if (bigScreen && area < 576L * 432 * 30 / 100 && ++calm > 30) bigScreen = 0;
+        if (bigScreen) return;
+    }
     float s = g_hudScale / 100.0f, is = 1.0f / s;
     for (unsigned a = 0; a < k; a++) {
         int r = par[a];
