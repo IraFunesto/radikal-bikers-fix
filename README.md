@@ -25,6 +25,10 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 **Salvataggi**
 - Salva e carica la partita in qualsiasi momento: 3 slot, da un menu in gioco usabile anche col joypad (F1 o R3, riassegnabili). Gli stati restano anche dopo aver chiuso il gioco.
 
+**Piloti e scooter della versione PS1 (mod, facoltativa)**
+- Con i dati della mod installati, dal menu in gioco si sceglie per Nina, Sofia, Gino e Carlo il modello originale o uno dei 7 piloti della versione PlayStation, e per ognuno lo scooter (originale o uno dei 7 PS1), bauletti compresi. Le animazioni restano quelle arcade.
+- Nella scelta della pizza e del pilota il tempo non scade e il TIME non si vede.
+
 **Launcher e controlli**
 - Nuovo launcher al posto della vecchia finestra di configurazione, in italiano o in inglese (casella in basso; in automatico segue la lingua di Windows).
 - Tasti della tastiera e pulsanti del joypad rimappabili per ogni comando.
@@ -104,6 +108,12 @@ Durante il gioco premi **F1** (tastiera) o **R3** (pressione della levetta destr
 
 Lo stato comprende tutta la scheda emulata e la posizione della musica. Viene scritto compresso nella cartella `salvataggi` del gioco (`savestates` con il launcher in inglese), circa 85 MB per slot, e si può caricare anche dopo aver riaperto il gioco. Serve il renderer nativo; durante il gioco collegato a un altro cabinato il menu non è disponibile.
 
+#### Piloti e scooter PS1 (mod)
+
+I dati della mod (la cartella `ps1mod` con `ps1mod.rbm3`) non sono in questo repository: sono nel pacchetto della mod. Con la cartella `ps1mod` nella cartella del gioco, nel menu in gioco (F1 / R3) compare **Piloti e scooter PS1...**: per ogni personaggio, sinistra/destra sceglie **Arcade** o **PS1 1-7**, e lo stesso per lo scooter di ognuno. Nella demo si vedono sempre gli originali; le scelte valgono dalla scelta della pizza fino alla fine della partita (durante una gara un cambio vale dalla schermata di scelta successiva). Nel gioco collegato le scelte dei due giocatori si scambiano: se un personaggio è scelto da tutti e due, vale quella del cabinato 1.
+
+Il gioco ha uno scooter per pizzeria (Freaky Mario: Gino e Sofia; Paolo's Maniak: Nina e Carlo): nella scelta del pilota i due personaggi della stessa pizzeria mostrano lo scooter di quello evidenziato.
+
 ### Gioco online
 
 1. Entrambi i PC devono avere **la stessa versione** di `DSOUND.dll`.
@@ -134,6 +144,9 @@ Lo stato comprende tutta la scheda emulata e la posizione della musica. Viene sc
 | `[Link]` | `Mode` | `udp` (altro PC) oppure `local` (altra copia sullo stesso PC) |
 | `[Link]` | `Port`, `Peer` | porta UDP e indirizzo dell'altro PC |
 | `[Link]` | `MaxLead` | quanti fotogrammi un cabinato può essere avanti all'altro (6 in rete, 2 in locale) |
+| `[Mod]` | `Rider1`-`Rider4`, `Scooter1`-`Scooter4` | piloti PS1 per Nina, Sofia, Gino, Carlo e i loro scooter: 0 originale, 1-7 PS1 (si impostano dal menu in gioco) |
+| `[Mod]` | `File=ps1mod\ps1mod.rbm3` | dove sono i dati della mod |
+| `[Mod]` | `FreezeSelectTimer` | 1 = nella scelta della pizza e del pilota il tempo non scade (predefinito con la mod installata) |
 | `[Debug]` | `FrameLog=0` | 1 = scrive in `radikalb_frames.log` i fotogrammi in ritardo e dove è andato il tempo |
 | `[Debug]` | `TestKeys=0` | 1 = tasti di prova F8-F11 per confrontare le correzioni del renderer nativo |
 
@@ -147,7 +160,7 @@ Serve [MinGW-w64](https://www.mingw-w64.org/) a 32 bit (`i686-w64-mingw32-gcc` n
 build.bat
 ```
 
-`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `savestate.c`, `ssmenu.c`), quindi si compila un solo file.
+`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `savestate.c`, `ssmenu.c`, `ps1mod.c`), quindi si compila un solo file.
 
 ### Come funziona, in breve
 
@@ -157,6 +170,7 @@ build.bat
 - `music.c`: lettore musicale esterno. Intercetta i comandi musicali che il 68020 manda al processore sonoro, lascia al processore sonoro gli effetti e suona la musica da file con un proprio buffer DirectSound.
 - `textures.c`: estrazione delle texture e caricamento delle immagini ingrandite.
 - `native.c`: renderer Direct3D 11. Legge la lista dei poligoni preparata dal DSP emulato e la disegna con la stessa prospettiva dell'hardware Gaelco, la memoria texture e le tavolozze del gioco, e le immagini ingrandite.
+- `ps1mod.c`: mod dei modelli PS1. I modelli 3D del gioco stanno nella ROM del DSP (un oggetto, le sue parti, facce con texture proiettate); i modelli convertiti vengono scritti in una zona di memoria del DSP che il gioco non usa, con zone fisse per ogni personaggio e scooter, e le loro texture in aree di riempimento della memoria texture.
 - `savestate.c`, `ssmenu.c`: salvataggi. L'emulatore tiene tutta la scheda arcade nella sezione `.data` dell'eseguibile: uno stato ne è la copia, presa tra due fotogrammi; al caricamento restano intatti i pochi valori che appartengono all'avvio in corso (puntatori, dispositivi, timer). Il menu è disegnato dal renderer nativo.
 
 ### Avvertenze
@@ -186,6 +200,10 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 
 **Save states**
 - Save and load the game at any time: 3 slots, from an in-game menu that works with a gamepad too (F1 or R3, remappable). States are kept after the game is closed.
+
+**PS1 riders and scooters (optional mod)**
+- With the mod's data installed, the in-game menu chooses for Nina, Sofia, Gino and Carlo the original model or one of the 7 riders of the PlayStation version, and for each the scooter (original or one of the 7 PS1 ones), pizza boxes included. The animations stay the arcade ones.
+- On the pizza and biker select screens the time does not run out and the TIME is hidden.
 
 **Launcher and controls**
 - New launcher in place of the old setup dialog, in Italian or English (box at the bottom; by default it follows the Windows language).
@@ -266,6 +284,12 @@ While playing press **F1** (keyboard) or **R3** (right stick press): the game st
 
 A state holds the whole emulated board and the music position. It is written compressed to the game's `savestates` folder (`salvataggi` with the launcher in Italian), about 85 MB per slot, and can be loaded after the game is restarted. It needs the native renderer; while linked to another cabinet the menu is not available.
 
+#### PS1 riders and scooters (mod)
+
+The mod's data (the `ps1mod` folder with `ps1mod.rbm3`) is not in this repository: it comes with the mod package. With the `ps1mod` folder in the game folder, the in-game menu (F1 / R3) shows **PS1 riders and scooters...**: for each character, left/right chooses **Arcade** or **PS1 1-7**, and the same for each one's scooter. The attract demo always shows the originals; the choices apply from the pizza select to the end of the game (a change made during a race applies from the next select screen). In a linked game the two players' choices are exchanged: when both set the same character, cabinet 1's choice wins.
+
+The game has one scooter per pizzeria (Freaky Mario: Gino and Sofia; Paolo's Maniak: Nina and Carlo): on the biker select the two characters of a pizzeria show the scooter of the highlighted one.
+
 ### Online play
 
 1. Both PCs must have **the same version** of `DSOUND.dll`.
@@ -296,6 +320,9 @@ A state holds the whole emulated board and the music position. It is written com
 | `[Link]` | `Mode` | `udp` (other PC) or `local` (other copy on the same PC) |
 | `[Link]` | `Port`, `Peer` | UDP port and address of the other PC |
 | `[Link]` | `MaxLead` | how many frames one cabinet may run ahead of the other (6 online, 2 local) |
+| `[Mod]` | `Rider1`-`Rider4`, `Scooter1`-`Scooter4` | PS1 riders for Nina, Sofia, Gino, Carlo and their scooters: 0 original, 1-7 PS1 (set from the in-game menu) |
+| `[Mod]` | `File=ps1mod\ps1mod.rbm3` | where the mod's data is |
+| `[Mod]` | `FreezeSelectTimer` | 1 = the time does not run out on the pizza and biker select screens (default with the mod installed) |
 | `[Debug]` | `FrameLog=0` | 1 = write the late frames and where their time went to `radikalb_frames.log` |
 | `[Debug]` | `TestKeys=0` | 1 = F8-F11 test keys to compare the native renderer's fixes |
 
@@ -309,7 +336,7 @@ You need 32-bit [MinGW-w64](https://www.mingw-w64.org/) (`i686-w64-mingw32-gcc` 
 build.bat
 ```
 
-`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `savestate.c`, `ssmenu.c`), so only one file is compiled.
+`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `savestate.c`, `ssmenu.c`, `ps1mod.c`), so only one file is compiled.
 
 ### How it works, in short
 
@@ -319,6 +346,7 @@ build.bat
 - `music.c`: external music player. It intercepts the music commands the 68020 sends to the sound CPU, leaves the sound effects to the sound CPU, and plays the music from files with its own DirectSound buffer.
 - `textures.c`: texture extraction and loading of the enlarged pictures.
 - `native.c`: Direct3D 11 renderer. It reads the polygon list prepared by the emulated DSP and draws it with the same perspective as the Gaelco hardware, the game's texture memory and palettes, and the enlarged pictures.
+- `ps1mod.c`: the PS1 models mod. The game's 3D models are in the DSP ROM (an object, its parts, faces with projected textures); the converted models are written to DSP memory the game does not use, with fixed rooms per character and scooter, and their textures to padding areas of the texture memory.
 - `savestate.c`, `ssmenu.c`: save states. The emulator keeps the whole arcade board in the executable's `.data` section: a state is a copy of it, taken between two frames; on load the few values that belong to the current run (pointers, devices, timers) are left untouched. The menu is drawn by the native renderer.
 
 ### Disclaimer

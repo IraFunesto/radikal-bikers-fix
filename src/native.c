@@ -948,10 +948,12 @@ static int NatFrame(void) {
         if (w != g_natW || h != g_natH) { g_natW = w; g_natH = h; if (!NatTargets()) { g_natFailed = 1; return 0; } }
     }
     if (!g_natAtlasUp) {                      /* the texture memory: the texture ROM, there from the start */
+        PmApplyAtlas();                       /* PS1 rider mod: its texture patches, if any */
         ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natAtlas, 0, NULL, TEX_ATLAS, 4096 * 2, 0);
         g_natAtlasUp = 1;
         NatHdInit();
     }
+    PmAtlasUpload(g_natCtx, g_natAtlas);    /* PS1 models mod: the texture rows its choice changed */
     ID3D11DeviceContext_UpdateSubresource(g_natCtx, (ID3D11Resource*)g_natPal, 0, NULL, TEX_PALS, 256 * 2, 0);
 
     /* the list -> polygons and triangle fans as triangles */

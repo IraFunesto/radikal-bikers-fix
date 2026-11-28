@@ -121,6 +121,8 @@ static void ForceFullDetail(void) {
     p[16] = 0x60;                                   /* blt.b -> bra.b, same target */
 }
 
+static void PmTick(void);          /* ps1mod.c */
+
 static DWORD WINAPI FixThread(LPVOID unused) {
     (void)unused;
     DWORD old;
@@ -167,6 +169,7 @@ static DWORD WINAPI FixThread(LPVOID unused) {
             }
         }
         ForceFullDetail();
+        PmTick();
         Sleep(250);
     }
     return 0;
@@ -949,8 +952,12 @@ static void PolyDump(void) {
     }
 }
 
+static void PmApplyAtlas(void);    /* ps1mod.c */
+static void PmSelectFrame(void);   /* ps1mod.c */
+static void PmAtlasUpload(void* ctx, void* atlas);   /* ps1mod.c */
 #include "native.c"
 #include "savestate.c"
+#include "ps1mod.c"
 static void SsMenuFrame(void);          /* ssmenu.c */
 
 static void __cdecl RenderWrapper(void) {
@@ -961,6 +968,7 @@ static void __cdecl RenderWrapper(void) {
     DropBrokenPolys();
     PolyDump();
     PolyLog();
+    PmSelectFrame();                             /* select screens: timer held and hidden (ps1mod.c) */
     HudScale();                                  /* (before the sky is repeated: a 4:3 menu background must still look 4:3) */
     ExtendSky();
     /* frame log ([Debug] FrameLog=1 -> radikalb_frames.log, or RB_FRAMELOG=<file>): each frame that

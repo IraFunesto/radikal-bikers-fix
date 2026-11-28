@@ -50,6 +50,7 @@ typedef struct {
     volatile LONG rts[2];                /* 1 = RTS bit set (cabinet idle) */
     volatile LONG tokens[2];             /* frame sync tokens sent by cabinet i */
     LinkRing ring[2];                    /* ring[i]: bytes TO cabinet i */
+    volatile LONG mod[2][8];             /* PS1 models mod: each cabinet's choices (ps1mod.c) */
 } LinkShared;
 
 static LinkShared* g_lk;                 /* shared (local) or private (udp) */
@@ -113,6 +114,7 @@ static int RingGet(LinkRing* r) {
  * The session id is random per start: when the other PC restarts the game,
  * both streams start over instead of waiting forever for old bytes. */
 #define UDP_HDR 25
+#define UDP_MODMAGIC 0x524B4D31u /* "RKM1": u8 cabinet, the PS1 models choices */
 #define UDP_MAGIC 0x524B4C33u   /* "RKL3": byte 16 = rts | cabinet << 4, u32 tokens, u32 token position */
 static SOCKET g_lkSock = INVALID_SOCKET;
 static struct sockaddr_in g_lkPeer;
@@ -155,6 +157,13 @@ static DWORD WINAPI LinkUdpThread(LPVOID unused) {
             if (n == SOCKET_ERROR) {
                 if (WSAGetLastError() == WSAEWOULDBLOCK) break;
                 continue;                                /* e.g. ICMP port unreachable */
+            }
+            if (n >= 5 + PM_CHOICES && *(unsigned*)pkt == UDP_MODMAGIC) {   /* the other PC's PS1 models choices */
+                if (pkt[4] != (unsigned char)g_lkId) {
+                    for (int k = 0; k < PM_CHOICES; k++) g_pmRemote[k] = pkt[5 + k];
+                    g_pmRemoteT = GetTickCount();
+                }
+                continue;
             }
             if (n < UDP_HDR || *(unsigned*)pkt != UDP_MAGIC) continue;
             unsigned sess = *(unsigned*)(pkt + 4);
@@ -217,6 +226,17 @@ static DWORD WINAPI LinkUdpThread(LPVOID unused) {
             for (unsigned i = 0; i < n; i++) pkt[UDP_HDR + i] = g_lkUnacked[(g_lkSendBase + i) & (RING_SIZE - 1)];
             sendto(g_lkSock, (const char*)pkt, UDP_HDR + n, 0, (struct sockaddr*)&g_lkPeer, sizeof g_lkPeer);
             lastSend = now;
+        }
+        {   /* once a second, a separate small datagram with our PS1 models choices (older
+               versions of the DLL drop it: other magic) */
+            static DWORD lastMod;
+            if (g_lkPeer.sin_port && now - lastMod >= 1000) {
+                unsigned char mp[5 + PM_CHOICES];
+                *(unsigned*)mp = UDP_MODMAGIC; mp[4] = (unsigned char)g_lkId;
+                for (int k = 0; k < PM_CHOICES; k++) mp[5 + k] = (unsigned char)g_pmWant[k];
+                sendto(g_lkSock, (const char*)mp, sizeof mp, 0, (struct sockaddr*)&g_lkPeer, sizeof g_lkPeer);
+                lastMod = now;
+            }
         }
     }
     return 0;
@@ -543,6 +563,14 @@ static int __cdecl LinkSlice(int cycles, void* ctx) {
     if (g_lkPatched) {
         *M68K(LINK_ID_RAM) = (unsigned char)g_lkId;
         g_lk->alive[g_lkSide] = GetTickCount();
+        g_pmLinkId = g_lkId;
+        if (!g_lkUdp) {                  /* second copy on this PC: the mod choices through the shared memory */
+            for (int k = 0; k < PM_CHOICES && k < 8; k++) g_lk->mod[g_lkSide][k] = g_pmWant[k];
+            if (g_lk->alive[g_lkSide ^ 1] && GetTickCount() - (DWORD)g_lk->alive[g_lkSide ^ 1] < 3000) {
+                for (int k = 0; k < PM_CHOICES && k < 8; k++) g_pmRemote[k] = (unsigned char)g_lk->mod[g_lkSide ^ 1][k];
+                g_pmRemoteT = GetTickCount();
+            }
+        }
         if (g_lkStageN && (!g_lkTr || ++g_lkStageAge >= 60)) LinkCommit();
         if (R16(0xFE4376) != 7) g_lkGranted = g_lk->tokens[g_lkSide ^ 1];   /* not in a linked race */
         {

@@ -43,6 +43,7 @@
 
 /* ------------------------------------------------------------------ actions */
 enum { A_ACCEL, A_BRAKE, A_UP, A_VIEW, A_LEFT, A_RIGHT, A_START, A_COIN, A_PAUSE, A_MENU, NACT };
+static int ScriptKey(int vk);
 static const int      kGameVk[NACT]  = { VK_LCONTROL, VK_LMENU, VK_DOWN, VK_SPACE, VK_LEFT, VK_RIGHT, '1', '5', 'P', VK_F1 };
 static const wchar_t* kActNameIt[NACT] = { L"Accelera", L"Frena", L"Manubrio su", L"Cambia visuale",
                                            L"Sterza a sinistra", L"Sterza a destra", L"Start", L"Gettone", L"Pausa", L"Menu salvataggi" };
@@ -417,7 +418,7 @@ static DWORD WINAPI PadThread(LPVOID unused) {
         pauseWas = pauseNow;
         /* the save-state menu */
         static int menuWas;
-        int menuNow = PadDown(g_cfg.pad[A_MENU]) || (g_cfg.key[A_MENU] && GameHasFocus() && (GetAsyncKeyState(g_cfg.key[A_MENU]) & 0x8000));
+        int menuNow = PadDown(g_cfg.pad[A_MENU]) || (g_cfg.key[A_MENU] && GameHasFocus() && (GetAsyncKeyState(g_cfg.key[A_MENU]) & 0x8000)) || ScriptKey(VK_F1);
         if (menuNow && !menuWas) g_ssMenuReq = 1;
         menuWas = menuNow;
         Sleep(4);
@@ -446,11 +447,34 @@ static volatile unsigned char* TestKeys(void) {
     return p;
 }
 
+/* test: RB_INPUTSCRIPT="<seconds>:<key char or hex vk>[:<seconds held>],..." presses game keys at set times */
+static int ScriptKey(int vk) {
+    static int init, n; static DWORD t0; static struct { DWORD at, len; int vk; } ev[32];
+    if (!init) {
+        char e[512]; init = 1; t0 = GetTickCount();
+        if (GetEnvironmentVariableA("RB_INPUTSCRIPT", e, sizeof e)) {
+            char* p = e;
+            while (*p && n < 32) {
+                float at = (float)atof(p); while (*p && *p != ':') p++; if (*p) p++;
+                int k = (p[0] == '0' && p[1] == 'x') ? (int)strtol(p, NULL, 16) : (unsigned char)p[0];
+                while (*p && *p != ':' && *p != ',') p++;
+                float len = 0.4f; if (*p == ':') { p++; len = (float)atof(p); while (*p && *p != ',') p++; }
+                if (*p == ',') p++;
+                ev[n].at = (DWORD)(at * 1000); ev[n].len = (DWORD)(len * 1000); ev[n].vk = k; n++;
+            }
+        }
+    }
+    DWORD t = GetTickCount() - t0;
+    for (int i = 0; i < n; i++) if (ev[i].vk == vk && t >= ev[i].at && t < ev[i].at + ev[i].len) return 1;
+    return 0;
+}
+
 static SHORT WINAPI HookGetAsyncKeyState(int vk) {
     for (int a = 0; a < NACT; a++) {
         if (kGameVk[a] != vk || a == A_PAUSE || a == A_MENU) continue;
         volatile unsigned char* tk = TestKeys();
         if (tk && tk[vk & 0xFF]) return (SHORT)0x8000;
+        if (ScriptKey(vk)) return (SHORT)0x8000;
         /* two copies on one PC: the keyboard drives the copy in front; a pad
            picked for this copy drives it even in the background */
         int focus = !g_lkOn || GameHasFocus();
