@@ -110,6 +110,7 @@ Lo stato comprende tutta la scheda emulata e la posizione della musica. Viene sc
 
 #### Piloti e scooter PS1 (mod)
 
+[Gamebanana](https://gamebanana.com/mods/747682/)
 I dati della mod (la cartella `ps1mod` con `ps1mod.rbm3`) non sono in questo repository: sono nel pacchetto della mod. Con la cartella `ps1mod` nella cartella del gioco, nel menu in gioco (F1 / R3) compare **Piloti e scooter PS1...**: per ogni personaggio, sinistra/destra sceglie **Arcade** o **PS1 1-7**, e lo stesso per lo scooter di ognuno. Nella demo si vedono sempre gli originali; le scelte valgono dalla scelta della pizza fino alla fine della partita (durante una gara un cambio vale dalla schermata di scelta successiva). Nel gioco collegato le scelte dei due giocatori si scambiano: se un personaggio è scelto da tutti e due, vale quella del cabinato 1.
 
 Il gioco ha uno scooter per pizzeria (Freaky Mario: Gino e Sofia; Paolo's Maniak: Nina e Carlo): nella scelta del pilota i due personaggi della stessa pizzeria mostrano lo scooter di quello evidenziato.
