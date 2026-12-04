@@ -10,7 +10,7 @@
 Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 1998), il `radikalb.exe` che emula la scheda arcade.
 È tutto in un unico file, `DSOUND.dll`, da copiare nella cartella del gioco. L'eseguibile resta com'è; solo se accetti la proposta dei 4 GB di memoria (vedi [Texture](#texture-in-alta-risoluzione-facoltative)) ne viene cambiato un bit, conservando l'originale.
 
-**[⬇ Scarica l'ultima versione](../../releases/latest)** · **[🛵 Mod: personaggi e scooter della versione PS1 (GameBanana)](https://gamebanana.com/mods/747682/)**
+**[⬇ Scarica l'ultima versione](../../releases/latest)** · **[🛵 Mod: personaggi e scooter della versione PS1 (GameBanana)](https://gamebanana.com/mods/747682/)** · **[🎭 Mod: personaggi di Zero Comico (GameBanana)](https://gamebanana.com/mods/750504)**
 
 ### Cosa fa
 
@@ -31,6 +31,7 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 
 **Piloti e scooter della versione PS1 (mod, facoltativa)**
 - Con la [mod da GameBanana](https://gamebanana.com/mods/747682/) installata, nella scelta del pilota si sceglie per Nina, Sofia, Gino e Carlo il modello originale o uno dei 7 piloti della versione PlayStation, e per ognuno lo scooter (originale o uno dei 7 PS1), bauletti compresi. Le animazioni restano quelle arcade. Vedi [come si usa](#piloti-e-scooter-ps1-mod).
+- La [mod Zero Comico](https://gamebanana.com/mods/750504) aggiunge 12 personaggi dei tre comici italiani Aldo, Giovanni e Giacomo, con le loro animazioni nella scelta del pilota. I modelli sono stati estratti da Zero Comico, un videogioco italiano per PC del 2001. Comprende anche i piloti e gli scooter PS1.
 - Nella scelta della pizza e del pilota il tempo non scade e il TIME non si vede.
 
 **Launcher e controlli**
@@ -127,6 +128,8 @@ Lo stato comprende tutta la scheda emulata e la posizione della musica. Viene sc
 
 Le scelte restano salvate, si vedono anche nella demo e, nel gioco collegato, si scambiano tra i due giocatori: se un personaggio è scelto da tutti e due, vale la scelta del cabinato 1. Serve il renderer nativo. Nella scelta della pizza e del pilota il tempo non scade. Per togliere la mod basta rimuovere la cartella `ps1mod`.
 
+La [mod Zero Comico](https://gamebanana.com/mods/750504) (`zero_comico.zip`) si installa e si usa allo stesso modo: la sua cartella `ps1mod` sostituisce quella della mod PS1, che è già compresa. Serve la v1.7 o successiva.
+
 ### Gioco online
 
 1. Entrambi i PC devono avere **la stessa versione** di `DSOUND.dll`.
@@ -210,7 +213,7 @@ Progetto amatoriale, non ufficiale e non collegato a Gaelco. Non contiene file d
 Fixes and improvements for the PC version of **Radikal Bikers** (Gaelco, 1998), the `radikalb.exe` that emulates the arcade board.
 Everything is in a single file, `DSOUND.dll`, that you copy into the game folder. The executable stays as it is; only if you accept the 4 GB memory offer (see [Textures](#high-resolution-textures-optional)) one bit of it is changed, and the original is kept.
 
-**[⬇ Download the latest version](../../releases/latest)** · **[🛵 Mod: PS1 characters and scooters (GameBanana)](https://gamebanana.com/mods/747682/)**
+**[⬇ Download the latest version](../../releases/latest)** · **[🛵 Mod: PS1 characters and scooters (GameBanana)](https://gamebanana.com/mods/747682/)** · **[🎭 Mod: Zero Comico characters (GameBanana)](https://gamebanana.com/mods/750504)**
 
 ### Features
 
@@ -231,6 +234,7 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 
 **PS1 riders and scooters (optional mod)**
 - With the [mod from GameBanana](https://gamebanana.com/mods/747682/) installed, on the biker select you choose for Nina, Sofia, Gino and Carlo the original model or one of the 7 riders of the PlayStation version, and for each the scooter (original or one of the 7 PS1 ones), pizza boxes included. The animations stay the arcade ones. See [how to use it](#ps1-riders-and-scooters-mod).
+- The [Zero Comico mod](https://gamebanana.com/mods/750504) adds 12 characters of the three Italian comedians Aldo, Giovanni and Giacomo, with their own animations on the biker select. The models were extracted from Zero Comico, an Italian PC video game from 2001. It also includes the PS1 riders and scooters.
 - On the pizza and biker select screens the time does not run out and the TIME is hidden.
 
 **Launcher and controls**
@@ -326,6 +330,8 @@ A state holds the whole emulated board and the music position. It is written com
 3. Then **up/down changes the scooter**; confirm again and off you go.
 
 The choices are saved, show in the attract demo too and, in a linked game, are exchanged between the two players: when both set the same character, cabinet 1's choice wins. It needs the native renderer. On the pizza and biker select screens the time does not run out. To remove the mod, just remove the `ps1mod` folder.
+
+The [Zero Comico mod](https://gamebanana.com/mods/750504) (`zero_comico.zip`) is installed and used the same way: its `ps1mod` folder replaces the PS1 mod's one, which is already included. It needs v1.7 or later.
 
 ### Online play
 
