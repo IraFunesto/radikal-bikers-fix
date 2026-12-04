@@ -89,6 +89,7 @@ static void SetNearThreshold(int t) {
 }
 
 float g_cullScale = 1.0f;   /* object view-cone widening, see CullStub */
+float g_cullB = 1.0f;       /* the same for objects whose centre is behind the camera: |x| <= z + B r */
 float g_cullK = 1.0f, g_cullC = 1.0f;   /* cone used by CullStub: |x| <= K z + C r */
 static int g_cullTest;      /* test: RB_CULLTEST=<file> */
 static void CullSetCone(void);
@@ -121,7 +122,6 @@ static void ForceFullDetail(void) {
     p[16] = 0x60;                                   /* blt.b -> bra.b, same target */
 }
 
-static void PmTick(void);          /* ps1mod.c */
 
 static DWORD WINAPI FixThread(LPVOID unused) {
     (void)unused;
@@ -169,7 +169,6 @@ static DWORD WINAPI FixThread(LPVOID unused) {
             }
         }
         ForceFullDetail();
-        PmTick();
         Sleep(250);
     }
     return 0;
@@ -399,7 +398,9 @@ __asm__(
     "    fmuls _g_cullC\n"             /* C r */
     "    faddp\n"
     "    jmp 2f\n"
-    "1:  fadd %st(1), %st\n"           /* z + r */
+    "1:  fld %st(1)\n"
+    "    fmuls _g_cullB\n"             /* z + B r (the game's own cone: B = 1) */
+    "    faddp\n"
     "2:  fstps 0x490024\n"
     /* KNOWN ISSUE (to fix in the DSP): with the camera inside a huge object's
      * sphere (e.g. a building block near the bushes, z 118 r 3821) some of its
@@ -433,6 +434,26 @@ __asm__(
     "    fstps 0x490040\n"             /* (r' * scale)^2 */
     "    jmp *_g_drawRet\n"
 );
+
+/*
+ * Vertex outcodes. Besides the object cone, the DSP marks every vertex that lies outside the sides of
+ * the 4:3 picture (|x| > z * 288 / focal, the factor is built at 0x410B67 and kept at 0x24D21C8; the
+ * top and bottom follow from it) and drops polygons whose vertices are all outside the same side: on
+ * wide screens walls, ground and buildings ended at the 4:3 edges. With a factor that is not a number
+ * no vertex is ever marked; the emulator's own clipping at the (wider) plane bounds does the rest.
+ * (The "widescreen" radikalb.exe going around have this code blanked out, to the same effect; the
+ * original one by Aaron Giles does not.)
+ */
+static void RemoveVertexOutcodes(void) {
+    static const unsigned char expect[10] = { 0xc7,0x05, 0x0c,0x90,0x49,0x00, 0x00,0x00,0x90,0x43 };
+    unsigned char* p = (unsigned char*)0x00410B67;
+    if (memcmp(p, expect, sizeof(expect)) != 0) return;   /* different exe: leave it alone */
+    DWORD old;
+    VirtualProtect(p, 10, PAGE_EXECUTE_READWRITE, &old);
+    *(unsigned*)(p + 6) = 0x7FC00000;
+    VirtualProtect(p, 10, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 10);
+}
 
 static void InstallDrawDistHook(void) {
     static const unsigned char expect[10] = { 0xd9,0xc0, 0xd8,0xc9, 0xd9,0x1d,0x40,0x00,0x49,0x00 };
@@ -535,6 +556,14 @@ static int SkyShiftPoly(unsigned* dst, const unsigned* src, unsigned len, int dx
     return 1;
 }
 
+/* the names of the list's polygons (see FaceSeen) */
+static unsigned g_faceAt[POLY_CAP + 64]; static unsigned short g_faceObj[POLY_CAP + 64];
+static void FaceShift(unsigned n, unsigned add) {           /* something was put at the start of the list */
+    if (n + add > POLY_CAP) return;
+    memmove(g_faceAt + add, g_faceAt, n * sizeof g_faceAt[0]); memset(g_faceAt, 0, add * sizeof g_faceAt[0]);
+    memmove(g_faceObj + add, g_faceObj, n * sizeof g_faceObj[0]);
+}
+
 static void ExtendSky(void) {
     unsigned n = *POLY_COUNT, i = 0, nsky = 0;
     unsigned* L = POLY_LIST;
@@ -613,6 +642,40 @@ static void ExtendSky(void) {
                     if (n + add + len[p] > POLY_CAP || add + len[p] > sizeof(tmp2) / 4) break;
                     unsigned* d = tmp2 + add; memcpy(d, s, len[p] * 4);
                     float* h = (float*)d;
+                    {   /* the title's X dropping in: the picture cuts its ring at the 4:3 edge. Black there,
+                           and the rest of the ring (and of a leg) drawn in its own red */
+                        unsigned t = s[11] & 0x1ffffff; int big = t == 0x1a15492 || t == 0x1aed492, mid = t == 0x1a155d2 || t == 0x1aed5d2;
+                        if (side == 1 && (big || mid)) {
+                            int upper = (t >> 12) < 0x1a80;
+                            float yk = upper ? 150.0f : -10.0f;
+                            h[9] += h[6] * 287.5f; h[6] = 0; h[7] += h[1] * yk; h[1] = 0;
+                            for (unsigned k = 13; k < len[p]; k += 2) if ((short)(d[k] >> 16) == tx1) d[k] = ((unsigned)ex << 16) | (d[k] & 0xFFFF); else d[k] = ((unsigned)maxx << 16) | (d[k] & 0xFFFF);
+                            add += len[p];
+                            if (upper) continue;                         /* (after both halves' black) */
+                            float cx = big ? 187.5f : 187.0f, cy = big ? -100.5f : -110.0f, R = big ? 182.2f : 135.2f, r = big ? 155.6f : 115.4f, yr = big ? -191.0f : -35.0f;
+                            float a0 = acosf((286 - cx) / R);
+                            for (int g = 0; g <= 14; g++) {
+                                int X[4], Y[4];
+                                if (g == 14) {                           /* the end of the leg */
+                                    static const int lx[4] = { 286, 314, 294, 286 }, ly[4] = { -177, -198, -260, -260 };
+                                    if (!big) break;
+                                    memcpy(X, lx, sizeof X); memcpy(Y, ly, sizeof Y);
+                                } else {
+                                    float a = a0 - 2 * a0 * g / 14, b = a0 - 2 * a0 * (g + 1) / 14;
+                                    X[0] = (int)floorf(cx + R * cosf(a) + 0.5f); Y[0] = (int)floorf(cy + R * sinf(a) + 0.5f);
+                                    X[1] = (int)floorf(cx + R * cosf(b) + 0.5f); Y[1] = (int)floorf(cy + R * sinf(b) + 0.5f);
+                                    X[2] = (int)floorf(cx + r * cosf(b) + 0.5f); Y[2] = (int)floorf(cy + r * sinf(b) + 0.5f);
+                                    X[3] = (int)floorf(cx + r * cosf(a) + 0.5f); Y[3] = (int)floorf(cy + r * sinf(a) + 0.5f);
+                                }
+                                if (n + add + len[p] > POLY_CAP || add + len[p] > sizeof(tmp2) / 4) break;
+                                unsigned* q = tmp2 + add; memcpy(q, s, len[p] * 4); float* qh = (float*)q;
+                                qh[9] += qh[6] * 287.5f; qh[6] = 0; qh[7] += qh[1] * yr; qh[1] = 0;
+                                for (int c = 0; c < 4; c++) q[13 + 2 * c] = ((unsigned)X[c] << 16) | (q[13 + 2 * c] & 0xC000) | ((unsigned)Y[c] & 0x3FFF);
+                                add += len[p];
+                            }
+                            continue;
+                        }
+                    }
                     float xe = side == 0 ? minx + 0.5f : maxx - 0.5f;     /* the edge column of the picture */
                     h[9] += h[6] * xe; h[6] = 0.0f;
                     for (unsigned k = 13; k < len[p]; k += 2) {
@@ -623,7 +686,7 @@ static void ExtendSky(void) {
                     add += len[p];
                 }
             }
-            if (add) { memmove(L + add, L, n * 4); memcpy(L, tmp2, add * 4); *POLY_COUNT = n + add; }
+            if (add) { memmove(L + add, L, n * 4); memcpy(L, tmp2, add * 4); *POLY_COUNT = n + add; FaceShift(n, add); }
             return;
         }
     }
@@ -652,7 +715,7 @@ done:
     if (!add) return;
     memmove(L + add, L, n * 4);
     memcpy(L, tmp, add * 4);
-    *POLY_COUNT = n + add;
+    *POLY_COUNT = n + add; FaceShift(n, add);
 }
 
 /*
@@ -723,9 +786,15 @@ static unsigned g_riskyDropped;            /* test counter */
    to C = 12 (a sphere alone needs sqrt(1 + K^2) = 2.0 / 2.8); 16 lets them all in,
    and costs only a handful of extra objects per frame (at most 17 seen) */
 static float g_cullCNormal = 16.0f;
+/* B: pieces of wall and road right beside the bike have their centre behind the camera while their front half
+   is still in the picture; the 4:3 cone (B = 1) dropped them for some frames at 16:9 and wider (needed up to
+   1.03 in a short race, 1.66 for a sphere that just touches the edge; radii are often too small). Far
+   objects of radius 200 that need 30 and more are not really in the picture: never let in. */
+static float g_cullBNormal = 3.0f;
 static void CullSetCone(void) {
-    if (g_cullTest) { g_cullK = g_cullC = 60.0f; return; }   /* let everything in front through, see CullTestScan */
-    g_cullK = g_cullScale; g_cullC = g_cullCNormal;
+    if (g_cullTest) { g_cullK = g_cullC = g_cullB = 60.0f; return; }   /* let everything in front through, see CullTestScan */
+    { static int init; char e[16]; if (!init) { init = 1; if (GetEnvironmentVariableA("RB_CULLB", e, sizeof e)) g_cullBNormal = (float)atof(e); } }
+    g_cullK = g_cullScale; g_cullC = g_cullCNormal; g_cullB = g_cullScale > 1.0f ? g_cullBNormal : 1.0f;
 }
 
 /* test (RB_CULLTEST=<file>): with the cone wide open, objects the normal cone
@@ -742,7 +811,7 @@ void __cdecl CullSeen(void) {             /* a new object is being tested: the p
 
 static void CullTestNote(void) {
     float x = *(volatile float*)0x499004, k = g_cullScale;
-    if (g_cz > 0.0f && fabsf(x) > k * g_cz + g_cullCNormal * g_cr && g_xtN < XT_MAX) {
+    if ((g_cz > 0.0f ? fabsf(x) > k * g_cz + g_cullCNormal * g_cr : fabsf(x) > g_cz + g_cullBNormal * g_cr) && g_xtN < XT_MAX) {
         g_xtStart[g_xtN] = *POLY_COUNT; g_xtEnd[g_xtN] = 0xFFFFFFFF;
         g_xtX[g_xtN] = x; g_xtZ[g_xtN] = g_cz; g_xtR[g_xtN] = g_cr; g_xtN++; g_xtOpen = 1;
     }
@@ -778,7 +847,7 @@ static void CullTestScan(void) {
         }
         if (on) {
             char line[160]; DWORD w2; vis++;
-            float k = g_cullScale, need = (fabsf(g_xtX[o]) - k * g_xtZ[o]) / g_xtR[o];
+            float k = g_cullScale, need = (fabsf(g_xtX[o]) - (g_xtZ[o] > 0 ? k : 1) * g_xtZ[o]) / g_xtR[o];
             int len = wsprintfA(line, "f%u x %d z %d r %d need C %d.%02d (sqrt %d.%02d) polys %u on %u\r\n", frame,
                                 (int)g_xtX[o], (int)g_xtZ[o], (int)g_xtR[o], (int)need, (int)(need * 100) % 100,
                                 (int)sqrtf(1 + k * k), (int)(sqrtf(1 + k * k) * 100) % 100, polys, on);
@@ -788,8 +857,36 @@ static void CullTestScan(void) {
     if (!(frame % 60)) { char line[64]; DWORD w2; int len = wsprintfA(line, "f%u extra objects %u (on screen %d)\r\n", frame, nx, vis); WriteFile(f, line, len, &w2, NULL); }
 }
 
+/* Which face of which object each polygon of the list is (for the pictures between frames, tween.c).
+   The DSP notes the header of every face it starts on (0x40F8F5): its address in the model ROM is the
+   face's name; the object is the last one accepted, placed at (R5, R6, R7) in front of the camera. */
+#define TWO_MAX 2048
+typedef struct { float t[3], r; } TwObj;
+static TwObj g_twObj[TWO_MAX]; static unsigned g_twObjN;
+unsigned g_faceRet = 0x0040F8FA;
+void __cdecl FaceSeen(unsigned ar0) {
+    unsigned at = *POLY_COUNT;
+    if (at < POLY_CAP) { g_faceAt[at] = ar0 & 0xffffff; g_faceObj[at] = (unsigned short)g_twObjN; }
+}
+void FaceStub(void);
+__asm__(
+    ".globl _FaceStub\n"
+    "_FaceStub:\n"                         /* replaces: and eax,7 ; mov esi,ecx (edx = AR0, past the header) */
+    "    pushal\n"
+    "    pushl %edx\n"
+    "    call _FaceSeen\n"
+    "    addl $4, %esp\n"
+    "    popal\n"
+    "    andl $7, %eax\n"
+    "    movl %ecx, %esi\n"
+    "    jmp *_g_faceRet\n"
+);
+
 void __cdecl ObjectAccepted(void) {
     unsigned at = *POLY_COUNT;
+    if (at == 0 && g_twObjN) g_twObjN = 0;
+    if (g_twObjN < TWO_MAX - 1) { TwObj* o = &g_twObj[++g_twObjN]; o->t[0] = *(volatile float*)0x499004; o->t[1] = *(volatile float*)0x490014; o->t[2] = g_cz; o->r = g_cr; }
+    else g_twObjN = TWO_MAX - 1;
     if (g_riskOpen) { g_riskEnd[g_riskN - 1] = at; g_riskOpen = 0; }   /* the previous risky object ends here */
     if (g_xtOpen) { g_xtEnd[g_xtN - 1] = at; g_xtOpen = 0; }
     if (g_cullTest) CullTestNote();
@@ -820,16 +917,27 @@ static void InstallRiskyObjects(void) {
     p[0] = 0xE9; *(int*)(p + 1) = (int)((unsigned char*)AcceptStub - (p + 5)); memset(p + 5, 0x90, 7);
     VirtualProtect(p, 12, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, 12);
+    static const unsigned char f[5] = { 0x83,0xe0,0x07, 0x8b,0xf1 };
+    p = (unsigned char*)0x0040F8F5;
+    if (memcmp(p, f, 5)) return;
+    VirtualProtect(p, 5, PAGE_EXECUTE_READWRITE, &old);
+    p[0] = 0xE9; *(int*)(p + 1) = (int)((unsigned char*)FaceStub - (p + 5));
+    VirtualProtect(p, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), p, 5);
 }
 
+/* One wall of the block behind the hedges of the first circuit (texels 0..250, -95..0) comes out, for
+   single frames, with its near corners on the other side of its far edge: the polygon looks sound, but goes
+   on far outside its own piece of texture, over the hedges. (The same test learned for every texture
+   took sound walls away: pieces of one texture differ in size.) */
 static void DropRiskyPolys(void) {
     unsigned n = *POLY_COUNT, i = 0, r = 0;
     unsigned* L = POLY_LIST; const float* F = (const float*)L;
     unsigned nr = g_riskN;
     g_riskN = 0; g_riskOpen = 0;                              /* next frame starts afresh */
-    if (!nr || n < 15 || n > POLY_CAP) return;
+    if (n < 15 || n > POLY_CAP) return;
     while (i + 13 < n) {
-        unsigned j = i + 13, zeros = 0; int bad = 0, x0 = 99999, x1 = -99999, y0 = 99999, y1 = -99999;
+        unsigned j = i + 13, zeros = 0; float grad = 0; int bad = 0, x0 = 99999, x1 = -99999, y0 = 99999, y1 = -99999;
         float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
         for (;;) {
             if (j >= n) return;
@@ -842,6 +950,9 @@ static void DropRiskyPolys(void) {
             else {
                 float u = (F[i + 5] * y + F[i + 6] * x + F[i + 9]) / ooz, v = (F[i + 1] * y + F[i + 2] * x + F[i + 7]) / ooz;
                 if (u < umin) umin = u; if (u > umax) umax = u; if (v < vmin) vmin = v; if (v > vmax) vmax = v;
+                /* (how far a texel may be out because corners are whole units) */
+                float g = (fabsf(F[i + 6] - u * F[i + 4]) + fabsf(F[i + 5] - u * F[i + 3]) + fabsf(F[i + 2] - v * F[i + 4]) + fabsf(F[i + 1] - v * F[i + 3])) / ooz;
+                if (g > grad) grad = g;
             }
             if (((w >> 1) ^ w) & 0x4000) break;
         }
@@ -851,14 +962,28 @@ static void DropRiskyPolys(void) {
              become huge (> 300 units), as the broken ones do; a near polygon that is
              merely long (a stretch of road under the camera) stays.
            (Tiny far polygons get such values from rounding alone and are left alone.) */
-        int allBehind = umax < umin, huge = x1 - x0 > 300 || y1 - y0 > 300;
-        if (r < nr && i >= g_riskStart[r] && F[i] > 0.0f
+        int allBehind = umax < umin, huge = x1 - x0 > 300 || y1 - y0 > 300, risky = r < nr && i >= g_riskStart[r], outside = 0;
+        if ((L[i + 11] & 0x1ffffff) == 0x25FE0A && (L[i + 10] & 0x7f) == 115 && !allBehind && !zeros) {
+            float m = 4.0f + 2.0f * grad; if (m > 25) m = 25;
+            outside = umin < -m || umax > 275 || vmin < -95 - m || vmax > m;
+        }
+        /* the exhaust flames (117 x 36 texels): the game sometimes sends a few with ruined
+           corners (one behind the camera, texels hundreds away), which show as orange
+           streaks on the ground beside the rider for one frame */
+        unsigned fb = L[i + 11] & 0x1ffffff;
+        if ((fb == 0x2CE5C6 || fb == 0x2AC5C6) && (L[i + 10] & 0x7f) == 85 && F[i] > 0.0f
+            && (bad || umax - umin > 250.0f || vmax - vmin > 120.0f)) outside = 1;
+        /* the last model of the explosions (model ROM 4743C8-47451A, two frames): the ring flattened on
+           the ground with the white end of its texture, a white band or, near the camera, a white
+           shard; the explosion ends with the fire before it */
+        if (g_faceAt[i] >= 0x4743C0 && g_faceAt[i] < 0x474528 && F[i] > 0.0f) outside = 1;
+        if (outside || (risky && F[i] > 0.0f
             && ((allBehind && (x1 - x0 > 24 || y1 - y0 > 24))
-                || (huge && (bad || umax - umin > 512.0f || vmax - vmin > 512.0f)))) {
+                || (huge && (bad || umax - umin > 512.0f || vmax - vmin > 512.0f))))) {
             static HANDLE lf = (HANDLE)-2;                      /* test: RB_RISKLOG=<file> */
             if (lf == (HANDLE)-2) { char p[MAX_PATH]; lf = NULL; if (GetEnvironmentVariableA("RB_RISKLOG", p, sizeof p)) lf = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (lf == INVALID_HANDLE_VALUE) lf = NULL; }
             if (lf) {
-                char line[400]; int o = wsprintfA(line, "tex %07x bad %d zeros %u span %d :", L[i + 11] & 0x1ffffff, bad, zeros,
+                char line[400]; int o = wsprintfA(line, "tex %07x bad %d zeros %u out %d uv %d..%d %d..%d span %d :", L[i + 11] & 0x1ffffff, bad, zeros, outside, (int)umin, (int)umax, (int)vmin, (int)vmax,
                                                   (int)(umax - umin > vmax - vmin ? umax - umin : vmax - vmin));
                 for (unsigned k = i + 13; k < j && o < 360; k += 2) o += wsprintfA(line + o, " %d,%d", (short)(L[k] >> 16), (int)((L[k] & 0x3fff) << 18) >> 18);
                 line[o++] = '\r'; line[o++] = '\n'; DWORD w2; WriteFile(lf, line, o, &w2, NULL);
@@ -952,13 +1077,16 @@ static void PolyDump(void) {
     }
 }
 
-static void PmApplyAtlas(void);    /* ps1mod.c */
+static const short* PmPatchRect(unsigned tex, unsigned* real, unsigned* pal);   /* ps1mod.c */
+static int PmLabel(void* ctx, void* atlas, const float* F, const unsigned* W, float* vx, float* vy, unsigned k, float xmax, float* a, float* b, float* cc, unsigned* d, float* e);
+static void PmPalUpload(void* ctx, void* pal);
+static void PmApplyAtlas(void* ctx, void* atlas);    /* ps1mod.c */
 static void PmSelectFrame(void);   /* ps1mod.c */
-static void PmAtlasUpload(void* ctx, void* atlas);   /* ps1mod.c */
 #include "native.c"
 #include "savestate.c"
 #include "ps1mod.c"
 static void SsMenuFrame(void);          /* ssmenu.c */
+static void FreePlayFrame(void);
 
 static void __cdecl RenderWrapper(void) {
     SsTick();
@@ -968,6 +1096,7 @@ static void __cdecl RenderWrapper(void) {
     DropBrokenPolys();
     PolyDump();
     PolyLog();
+    FreePlayFrame();                             /* input_launcher.c */
     PmSelectFrame();                             /* select screens: timer held and hidden (ps1mod.c) */
     HudScale();                                  /* (before the sky is repeated: a 4:3 menu background must still look 4:3) */
     ExtendSky();
@@ -1751,6 +1880,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
         {   char ti[MAX_PATH], *tp; GetModuleFileNameA(NULL, ti, MAX_PATH);
             tp = strrchr(ti, '\\'); strcpy(tp ? tp + 1 : ti, "radikalb_fix.ini"); InstallTextures(ti); }
         InstallCullHook();
+        RemoveVertexOutcodes();
         {   char ni[MAX_PATH], *np, v[16]; GetModuleFileNameA(NULL, ni, MAX_PATH);
             np = strrchr(ni, 92); strcpy(np ? np + 1 : ni, "radikalb_fix.ini");
             GetPrivateProfileStringA("Video", "Renderer", "native", v, sizeof v, ni);
@@ -1759,11 +1889,17 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             g_natMsaa = GetPrivateProfileIntA("Video", "Antialiasing", 0, ni);
             g_natVsync = GetPrivateProfileIntA("Video", "VSync", 1, ni) != 0;
             g_natHz = GetPrivateProfileIntA("Video", "RefreshRate", 0, ni);
+            g_natScale = GetPrivateProfileIntA("Video", "InternalScale", 100, ni);
+            g_natFps = GetPrivateProfileIntA("Video", "FrameRate", 60, ni);
+            g_natSharp = GetPrivateProfileIntA("Video", "Sharpness", 0, ni); if (g_natSharp < 0) g_natSharp = 0; if (g_natSharp > 100) g_natSharp = 100;
+            if (g_natFps < 0 || (g_natFps > 0 && g_natFps < 60)) g_natFps = 60;
             g_hudScale = GetPrivateProfileIntA("Video", "HudScale", 100, ni);
             if (GetEnvironmentVariableA("RB_HUD", v, sizeof v)) g_hudScale = atoi(v);
             if (g_hudScale < 30 || g_hudScale > 200) g_hudScale = 100;
             g_hudScorePos = GetPrivateProfileIntA("Video", "HudScorePos", 0, ni) & 3;
             g_hudRevPos = GetPrivateProfileIntA("Video", "HudRevPos", 0, ni) & 3;
+            g_hudResults = GetPrivateProfileIntA("Video", "HudResults", 0, ni) == 1;
+            if (GetEnvironmentVariableA("RB_HUDRES", v, sizeof v)) g_hudResults = v[0] == '1';
             if (GetEnvironmentVariableA("RB_HUDPOS", v, sizeof v)) { g_hudScorePos = (v[0] - '0') & 3; g_hudRevPos = (v[1] - '0') & 3; }
             g_natTestKeys = GetPrivateProfileIntA("Debug", "TestKeys", 0, ni) != 0;
             if (GetEnvironmentVariableA("RB_KEYS", v, sizeof v)) g_natTestKeys = 1; }

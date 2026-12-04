@@ -44,6 +44,7 @@
 /* ------------------------------------------------------------------ actions */
 enum { A_ACCEL, A_BRAKE, A_UP, A_VIEW, A_LEFT, A_RIGHT, A_START, A_COIN, A_PAUSE, A_MENU, NACT };
 static int ScriptKey(int vk);
+static volatile int g_nameEntry;
 static const int      kGameVk[NACT]  = { VK_LCONTROL, VK_LMENU, VK_DOWN, VK_SPACE, VK_LEFT, VK_RIGHT, '1', '5', 'P', VK_F1 };
 static const wchar_t* kActNameIt[NACT] = { L"Accelera", L"Frena", L"Manubrio su", L"Cambia visuale",
                                            L"Sterza a sinistra", L"Sterza a destra", L"Start", L"Gettone", L"Pausa", L"Menu salvataggi" };
@@ -56,12 +57,14 @@ static const char*    kActKey[NACT]  = { "Accelerate", "Brake", "HandlebarsUp", 
 /* gamepad codes: 1..23 logical (Xbox layout), 100+n raw button n of a generic pad */
 enum { P_NONE = 0, P_A = 1, P_B, P_X, P_Y, P_LB, P_RB, P_LT, P_RT, P_BACK, P_START, P_LS, P_RS,
        P_DUP, P_DDOWN, P_DLEFT, P_DRIGHT, P_GUIDE, P_TOUCH, P_SL = 20, P_SR, P_SU, P_SD };
-static const int kDefPad[NACT] = { P_RT, P_LT, P_A, P_Y, P_DLEFT, P_DRIGHT, P_START, P_BACK, P_NONE, P_RS };
+static const int kDefPad[NACT] = { P_RT, P_LT, P_A, P_Y, P_DLEFT, P_DRIGHT, P_START, P_BACK, P_LB, P_RS };
 
 static struct {
     int key[NACT], pad[NACT];
-    int width, height, windowed, steer;     /* steer: 0 keyboard/pad, 1 mouse */
+    int width, height, windowed, steer;     /* steer: 0 keyboard/pad, 1 mouse, 2 the pad's gyroscope (steering and handlebars up), 3 only steering, 4 only up, 5 a steering wheel */
     int deadzone;                           /* percent */
+    int gyAngle, gyUp;                      /* gyroscope: degrees for the full lock, for the front wheel all the way up */
+    int whTravel;                           /* steering wheel: how much of its travel is the full lock, percent */
     int disp;                               /* 0 fullscreen, 1 window, 2 borderless */
     int aspect;                             /* index in kAspect, 0 = same as the screen */
     char monitor[40];                       /* "\\.\DISPLAYn", empty = primary */
@@ -86,11 +89,32 @@ static const wchar_t* kAspectNameEn[] = { L"Automatic (same as the screen)", L"4
 #define kAspectName (g_lang ? kAspectNameEn : kAspectNameIt)
 #define NASPECT 6
 
+/*
+ * Free play: the game has it, with 0 coins per credit in its test menu (F2, game assignments): "FREE PLAY" on the
+ * screen, Start gives the credit. [Game] FreePlay=1 holds that setting at 0; Coins keeps what it was, put back when
+ * the option is off (the game's own settings memory may have kept the 0).
+ */
+#define FP_COINS ((volatile unsigned char*)(0x06578200u + 0xFE42E8u))
+static int g_freePlay, g_fpCoins = -1;
+static void FreePlayFrame(void) {
+    if (g_fpCoins < 0) {
+        g_fpCoins = GetPrivateProfileIntA("Game", "Coins", 0, g_ini);
+        if (g_fpCoins < 0 || g_fpCoins > 9) g_fpCoins = 0;
+    }
+    if (!FP_COINS[1] || !FP_COINS[4]) return;            /* the settings are not read yet */
+    if (g_freePlay) {
+        if (FP_COINS[0]) {
+            if (g_fpCoins != FP_COINS[0]) { g_fpCoins = FP_COINS[0] > 9 ? 1 : FP_COINS[0]; char b[8]; wsprintfA(b, "%d", g_fpCoins); WritePrivateProfileStringA("Game", "Coins", b, g_ini); }
+            FP_COINS[0] = 0;
+        }
+    } else if (!FP_COINS[0] && g_fpCoins > 0) FP_COINS[0] = (unsigned char)g_fpCoins;
+}
+
 static void CfgDefaults(void) {
     for (int i = 0; i < NACT; i++) { g_cfg.key[i] = kGameVk[i]; g_cfg.pad[i] = kDefPad[i]; }
     g_cfg.width = GetSystemMetrics(SM_CXSCREEN);
     g_cfg.height = GetSystemMetrics(SM_CYSCREEN);
-    g_cfg.windowed = 0; g_cfg.steer = 0; g_cfg.deadzone = 15;
+    g_cfg.windowed = 0; g_cfg.steer = 0; g_cfg.deadzone = 15; g_cfg.gyAngle = 35; g_cfg.gyUp = 22; g_cfg.whTravel = 40;
     g_cfg.disp = 0; g_cfg.aspect = 0; g_cfg.monitor[0] = 0; g_cfg.padDev = 0; g_cfg.padDevName[0] = 0;
     g_cfg.linkId = 0; g_cfg.linkUdp = 1; g_cfg.linkPort = 27500; g_cfg.linkPeer[0] = 0;
     g_cfg.musVol = 100;
@@ -109,9 +133,18 @@ static void CfgLoadSections(const char* suf) {
     GetPrivateProfileStringA(v, "Monitor", g_cfg.monitor, g_cfg.monitor, sizeof g_cfg.monitor, g_ini);
     g_cfg.steer    = GetPrivateProfileIntA(in, "SteerMode", g_cfg.steer, g_ini);
     g_cfg.deadzone = GetPrivateProfileIntA(in, "Deadzone", g_cfg.deadzone, g_ini);
+    g_cfg.gyAngle  = GetPrivateProfileIntA(in, "GyroAngle", g_cfg.gyAngle, g_ini);
+    g_cfg.gyUp     = GetPrivateProfileIntA(in, "GyroUpAngle", g_cfg.gyUp, g_ini);
+    g_cfg.whTravel = GetPrivateProfileIntA(in, "WheelTravel", g_cfg.whTravel, g_ini);
     for (int i = 0; i < NACT; i++) {
         g_cfg.key[i] = GetPrivateProfileIntA(kb, kActKey[i], g_cfg.key[i], g_ini);
         g_cfg.pad[i] = GetPrivateProfileIntA(gp, kActKey[i], g_cfg.pad[i], g_ini);
+    }
+    /* (a file of before: Pause had no button on the gamepad. Now LB, if it is free; cleared on purpose later it stays so) */
+    if (!GetPrivateProfileIntA(gp, "PauseSet", 0, g_ini) && g_cfg.pad[A_PAUSE] == P_NONE) {
+        int used = 0;
+        for (int i = 0; i < NACT; i++) used |= g_cfg.pad[i] == P_LB;
+        if (!used) g_cfg.pad[A_PAUSE] = P_LB;
     }
     g_cfg.padDev = GetPrivateProfileIntA(gp, "Device", g_cfg.padDev, g_ini);
     GetPrivateProfileStringA(gp, "DeviceName", g_cfg.padDevName, g_cfg.padDevName, sizeof g_cfg.padDevName, g_ini);
@@ -122,11 +155,15 @@ static void CfgLoadProfile(void) {
     memcpy(key, g_cfg.key, sizeof key); memcpy(pad, g_cfg.pad, sizeof pad);
     for (int i = 0; i < NACT; i++) { g_cfg.key[i] = kGameVk[i]; g_cfg.pad[i] = kDefPad[i]; }
     g_cfg.width = GetSystemMetrics(SM_CXSCREEN); g_cfg.height = GetSystemMetrics(SM_CYSCREEN);
-    g_cfg.windowed = 0; g_cfg.steer = 0; g_cfg.deadzone = 15;
+    g_cfg.windowed = 0; g_cfg.steer = 0; g_cfg.deadzone = 15; g_cfg.gyAngle = 35; g_cfg.gyUp = 22; g_cfg.whTravel = 40;
     g_cfg.disp = 0; g_cfg.aspect = 0; g_cfg.monitor[0] = 0; g_cfg.padDev = 0; g_cfg.padDevName[0] = 0;
     CfgLoadSections("");
     if (g_profile == 2) CfgLoadSections("2");
     if (g_cfg.deadzone < 0 || g_cfg.deadzone > 60) g_cfg.deadzone = 15;
+    if (g_cfg.steer < 0 || g_cfg.steer > 5) g_cfg.steer = 0;
+    if (g_cfg.whTravel < 10 || g_cfg.whTravel > 100) g_cfg.whTravel = 40;
+    if (g_cfg.gyAngle < 10 || g_cfg.gyAngle > 80) g_cfg.gyAngle = 35;
+    if (g_cfg.gyUp < 12 || g_cfg.gyUp > 60) g_cfg.gyUp = 22;
     if (g_cfg.disp < 0 || g_cfg.disp > 2) g_cfg.disp = 0;
     if (g_cfg.aspect < 0 || g_cfg.aspect >= NASPECT) g_cfg.aspect = 0;
     if (g_cfg.padDev < 0 || (g_cfg.padDev > 4 && g_cfg.padDev < 100) || g_cfg.padDev > 115) g_cfg.padDev = 0;
@@ -150,6 +187,7 @@ static void CfgLoad(void) {
     GetPrivateProfileStringA("Launcher", "Language", "auto", lang, sizeof lang, g_ini);
     g_cfg.lang = !lstrcmpiA(lang, "it") ? 1 : !lstrcmpiA(lang, "en") ? 2 : 0;
     LangApply();
+    g_freePlay = GetPrivateProfileIntA("Game", "FreePlay", 0, g_ini) != 0;
     g_cfg.musVol = GetPrivateProfileIntA("Audio", "MusicVolume", 100, g_ini);
     if (g_cfg.musVol < 0 || g_cfg.musVol > 200) g_cfg.musVol = 100;
     g_cfg.linkId = GetPrivateProfileIntA("Link", "Id", 0, g_ini);
@@ -177,11 +215,12 @@ static void CfgSaveProfile(void) {
     PutInt(v, "Windowed", g_cfg.disp != 0);
     PutInt(v, "Display", g_cfg.disp); PutInt(v, "Aspect", g_cfg.aspect);
     WritePrivateProfileStringA(v, "Monitor", g_cfg.monitor, g_ini);
-    PutInt(in, "SteerMode", g_cfg.steer); PutInt(in, "Deadzone", g_cfg.deadzone);
+    PutInt(in, "SteerMode", g_cfg.steer); PutInt(in, "Deadzone", g_cfg.deadzone); PutInt(in, "GyroAngle", g_cfg.gyAngle); PutInt(in, "GyroUpAngle", g_cfg.gyUp); PutInt(in, "WheelTravel", g_cfg.whTravel);
     for (int i = 0; i < NACT; i++) {
         PutInt(kb, kActKey[i], g_cfg.key[i]);
         PutInt(gp, kActKey[i], g_cfg.pad[i]);
     }
+    PutInt(gp, "PauseSet", 1);
     PutInt(gp, "Device", g_cfg.padDev);
     WritePrivateProfileStringA(gp, "DeviceName", g_cfg.padDevName, g_ini);
 }
@@ -189,6 +228,7 @@ static void CfgSaveProfile(void) {
 static void CfgSave(void) {
     CfgSaveProfile();
     PutInt("Audio", "MusicVolume", g_cfg.musVol);
+    PutInt("Game", "FreePlay", g_freePlay);
     WritePrivateProfileStringA("Launcher", "Language", g_cfg.lang == 1 ? "it" : g_cfg.lang == 2 ? "en" : "auto", g_ini);
     PutInt("Link", "Id", g_cfg.linkId);
     WritePrivateProfileStringA("Link", "Mode", g_cfg.linkUdp ? "udp" : "local", g_ini);
@@ -209,6 +249,8 @@ static struct {
     volatile LONG mask;       /* bit c set = logical code c pressed */
     volatile LONG raw;        /* bit n set = generic button n+1 pressed */
     volatile LONG lx1000;     /* left stick x, -1000..1000 */
+    volatile LONG ax[6];      /* the axes X Y Z R U V of a generic device (wheel, pedals), 0..1000 */
+    volatile LONG generic;    /* neither XInput nor a Sony pad */
     wchar_t name[96];
 } g_pad;
 
@@ -235,7 +277,7 @@ static void XApply(DWORD slot, int announce) {
     if (g_xs.Gamepad.bRightTrigger > 60) m |= 1u << P_RT;
     float lx = g_xs.Gamepad.sThumbLX / 32767.0f, ly = g_xs.Gamepad.sThumbLY / 32767.0f;
     m |= StickBits(lx, ly);
-    g_pad.mask = (LONG)m; g_pad.raw = 0;
+    g_pad.mask = (LONG)m; g_pad.raw = 0; g_pad.generic = 0;
     g_pad.lx1000 = (LONG)(fmaxf(-1.0f, fminf(1.0f, lx)) * 1000.0f);
     if (announce) wsprintfW(g_pad.name, TR(L"Controller Xbox / XInput n.%u", L"Xbox / XInput controller #%u"), (unsigned)slot + 1);
 }
@@ -323,6 +365,8 @@ static void JoyFriendlyName(const JOYCAPSW* caps, wchar_t* out, int n) {
     lstrcpynW(out, found, n);
 }
 
+#include "gyro.c"
+
 static int JoyIsXInputTwin(const wchar_t* n) {
     wchar_t u[96]; lstrcpynW(u, n, 96); CharUpperW(u);
     return wcsstr(u, L"XBOX") || wcsstr(u, L"XINPUT");
@@ -353,6 +397,7 @@ static int PollJoystick(void) {
                 }
                 joyId = i;
                 sony = caps.wMid == 0x054C;
+                if (GyroKnown(caps.wMid, caps.wPid)) { g_gy.vid = caps.wMid; g_gy.pid = caps.wPid; } else g_gy.vid = g_gy.pid = 0;
                 JoyFriendlyName(&caps, g_pad.name, 80);
                 break;
             }
@@ -378,13 +423,40 @@ static int PollJoystick(void) {
         for (int b = 0; b < 14; b++) if (raw & (1u << b)) m |= 1u << map[b];
         raw = 0;
     }
+    {
+        const DWORD pos[6] = { ji.dwXpos, ji.dwYpos, ji.dwZpos, ji.dwRpos, ji.dwUpos, ji.dwVpos };
+        for (int i = 0; i < 6; i++) g_pad.ax[i] = (LONG)(pos[i] > 65535 ? 1000 : pos[i] * 1000 / 65535);
+        g_pad.generic = !sony;
+    }
     g_pad.mask = (LONG)m; g_pad.raw = (LONG)raw;
     g_pad.lx1000 = (LONG)(fmaxf(-1.0f, fminf(1.0f, lx)) * 1000.0f);
     return 1;
 }
 
+/* test (RB_WHEELSIM="<from s>:<to s>:<wheel 0-1000>:<Y>:<R>,..."): a made-up wheel with pedals */
+static int WheelSim(void) {
+    static int init, n; static struct { float a, b; int x, y, r; } ev[16]; static DWORD t0;
+    if (!init) {
+        char e[400]; init = 1; t0 = GetTickCount();
+        if (GetEnvironmentVariableA("RB_WHEELSIM", e, sizeof e)) for (char* c = e; c && *c && n < 16; ) {
+            if (sscanf(c, "%f:%f:%d:%d:%d", &ev[n].a, &ev[n].b, &ev[n].x, &ev[n].y, &ev[n].r) == 5) n++;
+            c = strchr(c, ','); if (c) c++;
+        }
+    }
+    if (!n) return 0;
+    float t = (GetTickCount() - t0) / 1000.0f; int x = 500, y = 1000, r = 1000;
+    for (int i = 0; i < n; i++) if (t >= ev[i].a && t < ev[i].b) { x = ev[i].x; y = ev[i].y; r = ev[i].r; }
+    g_pad.mask = g_pad.raw = 0; g_pad.generic = 1; g_pad.ax[0] = x; g_pad.ax[1] = y; g_pad.ax[3] = r; g_pad.lx1000 = (x - 500) * 2;
+    lstrcpyW(g_pad.name, L"RB_WHEELSIM");
+    return 1;
+}
+
 static int PadDown(int code) {
     if (!g_pad.connected || code == P_NONE) return 0;
+    if (code >= 200) {                                   /* half an axis: 200 + 2 axis + (1: towards the high end); pedals */
+        int a = (code - 200) >> 1; if (a > 5 || !g_pad.generic) return 0;
+        return code & 1 ? g_pad.ax[a] > 580 : g_pad.ax[a] < 420;
+    }
     if (code >= 100) return code - 100 >= 1 && code - 100 <= 32 && (g_pad.raw & (1u << (code - 101)));
     return code < 32 && (g_pad.mask & (1u << code));
 }
@@ -407,7 +479,9 @@ static DWORD WINAPI PadThread(LPVOID unused) {
     for (;;) {
         int ok = PollXInput();
         if (!ok) ok = PollJoystick();
+        if (WheelSim()) ok = 1;
         g_pad.connected = ok;
+        g_gy.on = g_cfg.steer >= 2 && g_cfg.steer <= 4;
         if (!ok) { g_pad.mask = 0; g_pad.raw = 0; g_pad.lx1000 = 0; }
 
         /* Pause: the game toggles it on WM_KEYDOWN 'P' in its window procedure */
@@ -418,7 +492,7 @@ static DWORD WINAPI PadThread(LPVOID unused) {
         pauseWas = pauseNow;
         /* the save-state menu */
         static int menuWas;
-        int menuNow = PadDown(g_cfg.pad[A_MENU]) || (g_cfg.key[A_MENU] && GameHasFocus() && (GetAsyncKeyState(g_cfg.key[A_MENU]) & 0x8000)) || ScriptKey(VK_F1);
+        int menuNow = PadDown(g_cfg.pad[A_MENU]) || (g_cfg.key[A_MENU] && !(g_nameEntry && g_cfg.key[A_MENU] >= 'A' && g_cfg.key[A_MENU] <= 'Z') && GameHasFocus() && (GetAsyncKeyState(g_cfg.key[A_MENU]) & 0x8000)) || ScriptKey(VK_F1);
         if (menuNow && !menuWas) g_ssMenuReq = 1;
         menuWas = menuNow;
         Sleep(4);
@@ -469,33 +543,158 @@ static int ScriptKey(int vk) {
     return 0;
 }
 
+static int g_gyUpNow;                            /* the gyroscope holds the handlebars up (GyroWheelie) */
+static volatile int g_nameEntry;                 /* the initials are being written (NameKeys) */
 static SHORT WINAPI HookGetAsyncKeyState(int vk) {
     for (int a = 0; a < NACT; a++) {
         if (kGameVk[a] != vk || a == A_PAUSE || a == A_MENU) continue;
+        int letter = g_nameEntry && g_cfg.key[a] >= 'A' && g_cfg.key[a] <= 'Z';      /* (being typed: not a control) */
         volatile unsigned char* tk = TestKeys();
-        if (tk && tk[vk & 0xFF]) return (SHORT)0x8000;
-        if (ScriptKey(vk)) return (SHORT)0x8000;
+        int down = (tk && tk[vk & 0xFF]) || ScriptKey(vk);
         /* two copies on one PC: the keyboard drives the copy in front; a pad
            picked for this copy drives it even in the background */
         int focus = !g_lkOn || GameHasFocus();
         int padOk = focus || g_cfg.padDev != 0;
-        int down = (focus && g_cfg.key[a] && (g_realGAKS(g_cfg.key[a]) & 0x8000)) || (padOk && PadDown(g_cfg.pad[a]));
+        down |= (focus && g_cfg.key[a] && !letter && (g_realGAKS(g_cfg.key[a]) & 0x8000)) || (padOk && PadDown(g_cfg.pad[a]));
+        if (a == A_UP && focus) down |= g_gyUpNow;
+        /* the biker select (ps1mod.c): Start twice; up/down are its own; no change of character once confirmed */
+        if (a == A_START) down = PmStart(down);
+        else if (a == A_UP && (g_pmPhase == 1 || g_pmPhase == 2)) down = 0;
+        else if ((a == A_LEFT || a == A_RIGHT) && g_pmPhase >= 2) down = 0;
         return down ? (SHORT)0x8000 : 0;
     }
     return g_realGAKS(vk);
 }
 
 static int g_analogWas;
+static int GyroSteers(void) { return (g_cfg.steer == 2 || g_cfg.steer == 3) && g_gy.ok; }
+
+/*
+ * The game's menus take one step when the handlebar passes a limit and the next after it came back: with the arrow
+ * keys moving it 5 per frame that took a third of a second each way. On the pizza select, the biker select and the
+ * initials (state $FE42DA 7, 9, 21, all at step $FE42DC 1) it goes there and back at once; nowhere else.
+ */
+static int MenuSteer(void) {
+    static int stick;
+    const volatile unsigned char* m = (volatile unsigned char*)(0x06578200u + 0xFE42DAu);
+    int st = m[0] << 8 | m[1], step = m[2] << 8 | m[3];
+    if (*G_STEER_MODE || step != 1 || (st != 7 && st != 9 && st != 21)) { stick = 0; return 0; }
+    int dir = (HookGetAsyncKeyState(VK_RIGHT) & 0x8000 ? 1 : 0) - (HookGetAsyncKeyState(VK_LEFT) & 0x8000 ? 1 : 0);
+    if (g_pad.connected && !(g_lkOn && !GameHasFocus() && g_cfg.padDev == 0)) {
+        int x = g_pad.lx1000;
+        if (g_cfg.steer == 5) x = x * 100 / g_cfg.whTravel;
+        stick = x > 500 ? 1 : x < -500 ? -1 : abs(x) < 350 ? 0 : stick;
+        if (!dir) dir = stick;
+    } else stick = 0;
+    static int tilt;                                     /* the pad turned like the handlebar: 14 degrees, and back under 8 */
+    if (GyroSteers() && !(g_lkOn && !GameHasFocus())) {
+        int r = g_gy.roll / 10;
+        tilt = r > 14 ? 1 : r < -14 ? -1 : abs(r) < 8 ? 0 : tilt;
+        if (!dir) dir = tilt;
+    } else tilt = 0;
+    g_analogWas = 0;
+    *G_HANDLEBAR = dir > 0 ? 0xF0 : dir < 0 ? 0x10 : 0x80;
+    return 1;
+}
+
+/*
+ * The initials (state $FE42DA 21, step 1) from the keyboard: A-Z writes, Backspace takes the last one away, Enter ends.
+ * $FE754B the three letters (0-25, $1A none), $FE754E which one is next, $FE7552 the letter on the wheel (29: END),
+ * $FE755E what is left of the time, $FE0880 + $80 i the wheel's letters (+8: angle). After the third letter the wheel goes
+ * to END, so that Start ends too. The game's own P (pause) is not looked at meanwhile.
+ */
+static void NameKeys(void) {
+    static unsigned char was[256]; static int off; static DWORD ready;
+    int on = PmRd(0xFE42DA) == 21 && PmRd(0xFE42DC) == 1;
+    if (on != off) {                                     /* 401B36: cmp eax, 'P' in the window procedure's WM_KEYDOWN */
+        unsigned char* p = (unsigned char*)0x00401B38; DWORD old;
+        if (p[-2] == 0x83 && p[-1] == 0xF8 && (p[0] == 0x50 || p[0] == 0xFF) && VirtualProtect(p, 1, PAGE_EXECUTE_READWRITE, &old)) {
+            p[0] = on ? 0xFF : 0x50;
+            VirtualProtect(p, 1, old, &old); FlushInstructionCache(GetCurrentProcess(), p, 1);
+        }
+        off = on; ready = GetTickCount();
+        for (int k = 0; k < 256; k++) was[k] = 1;         /* (what is held from before does not count) */
+    }
+    g_nameEntry = on;
+    if (!on) return;
+    volatile unsigned char* tk = TestKeys();
+    int focus = GameHasFocus();
+    for (int k = 0; k < 256; k++) {
+        if (!(k >= 'A' && k <= 'Z') && k != VK_BACK && k != VK_RETURN) continue;
+        int down = (focus && (g_realGAKS(k) & 0x8000)) || (tk && tk[k]);
+        int edge = down && !was[k]; was[k] = (unsigned char)down;
+        if (!edge || GetTickCount() - ready < 300) continue;
+        int pos = (int)PmRd(0xFE754E); if (pos > 2) continue;
+        volatile unsigned char* c = PM_68K(0xFE754B);
+        if (k == VK_RETURN) { if (c[0] != 0x1A || c[1] != 0x1A || c[2] != 0x1A) PmWr(0xFE755E, 1); continue; }
+        if (k == VK_BACK) {
+            if (c[pos] == 0x1A && pos > 0) pos--;
+            c[pos] = 0x1A; PmWr(0xFE754E, (unsigned)pos); continue;
+        }
+        c[pos] = (unsigned char)(k - 'A');
+        if (pos < 2) PmWr(0xFE754E, (unsigned)pos + 1);
+        else {
+            PmWr(0xFE7552, 29); PmWr(0xFE7554, 1);            /* (one frame of turn left: the game places the letters in it) */
+            for (int i = 0; i < 30; i++) PmWr(0xFE0888 + 0x80u * i, (unsigned)((29 - i) * 0x888 - (int)PmRd(0xFE7558)) & 0xFFFF);
+        }
+    }
+}
+
+/*
+ * Handlebars up with the gyroscope. The game (68k $92B0) lifts the front wheel when the key goes down ($FE7A29 bit 3)
+ * with the throttle open, no brake, the handlebar not at its end ($FE4C24 under $60 of $70); then $FE4C46 gives it 116
+ * frames, counted only near the top speed ($FE4C4C, the thrust left, under $C), and $FE4C4A is the angle, 0 to $20.
+ * With the gyroscope the time does not run out and the angle follows the pad; the game's other conditions stay.
+ */
+static int GyroRacing(void) {
+    int st = (int)PmRd(0xFE42DA);
+    return st != 7 && st != 9 && st != 21 && !g_pmPhase;
+}
+static void GyroWheelie(void) {
+    static int up;
+    float p = g_gy.pitch / 10.0f;
+    int use = (g_cfg.steer == 2 || g_cfg.steer == 4) && g_gy.ok && GyroRacing() && (!g_lkOn || GameHasFocus());
+    g_gyRace = GyroRacing() && PmRd(0xFE4C22);           /* (the throttle: a race being played) */
+    up = use && p > (up ? 7.0f : 11.0f);
+    g_gyUpNow = up;
+    {   /* test (RB_WHLOG=<file>) */
+        static HANDLE lf = (HANDLE)-2; if (lf == (HANDLE)-2) { char n[MAX_PATH]; lf = NULL; if (GetEnvironmentVariableA("RB_WHLOG", n, sizeof n)) lf = CreateFileA(n, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); }
+        if (lf) { char l[160]; DWORD w; wsprintfA(l, "%u state %d t %u angle %u steer %d gas %x brake %x up %x left %d bar %x\r\n", GetTickCount(), PmRd(0xFE42DA), PmRd(0xFE4C46), PmRd(0xFE4C4A), (short)PmRd(0xFE4C24), PmRd(0xFE4C22), PmRd(0xFE4C26), PmRd(0xFE4C28), (short)PmRd(0xFE4C4C), *G_HANDLEBAR); WriteFile(lf, l, lstrlenA(l), &w, NULL); }
+    }
+    if (!up) return;
+    unsigned t = PmRd(0xFE4C46), a = PmRd(0xFE4C4A);
+    if (!t && !a) PM_68K(0xFE7A29)[0] |= 8;              /* (the game forgets the key pressed when it could not lift) */
+    if (t) PmWr(0xFE4C46, 0x74);
+    float f = (p - 7) / (g_cfg.gyUp - 7); if (f > 1) f = 1;
+    unsigned want = 6 + (unsigned)(f * (0x20 - 6));      /* the angle asked for: the game adds 2 a frame up to $20 */
+    if (t && a > 4 && a > want) { unsigned n = a > want + 3 ? a - 3 : want; PmWr(0xFE4C4A, n < 4 ? 4 : n); }
+}
 
 static void __cdecl InputWrapper(void) {
+    NameKeys();
+    GyroWheelie();
+    /* explosions (68k $10712): five frames of a white dome growing to the whole screen (models $FF-$103), and only
+       then the fire ($104-$117) from small again: they start with the fire */
+    if (PmRd(0x10712) == 0x32BC && PmRd(0x10714) == 0x00FF && PmRd(0x1073E) == 0x0C51) PmWr(0x10714, 0x0104);
     ((void (__cdecl*)(void))INPUT_FUNC)();
     NpcPreviewFrame();                 /* once per frame: NPCs shown early, held still */
-    if (!g_pad.connected || (g_lkOn && !GameHasFocus() && g_cfg.padDev == 0)) return;
-    float x = g_pad.lx1000 / 1000.0f, dz = g_cfg.deadzone / 100.0f;
+    if (g_pmPhase >= 2) { *G_HANDLEBAR = 0x80; return; }
+    if (MenuSteer()) return;
+    if (!(g_pad.connected || (g_cfg.steer >= 2 && g_gy.ok)) || (g_lkOn && !GameHasFocus() && g_cfg.padDev == 0)) return;
+    float x = g_pad.connected ? g_pad.lx1000 / 1000.0f : 0, dz = g_cfg.deadzone / 100.0f;
+    int gyro = 0;
+    if (g_cfg.steer == 5 && g_pad.connected && GyroRacing() && !((HookGetAsyncKeyState(VK_LEFT) | HookGetAsyncKeyState(VK_RIGHT)) & 0x8000)) {
+        x = x * 100.0f / g_cfg.whTravel; dz = 0.02f; gyro = 2;        /* a wheel: where it is, the handlebar is */
+        if (fabsf(x) <= dz) x = dz * 1.001f;
+    } else if (GyroSteers() && fabsf(x) <= dz && GyroRacing()
+        && !((HookGetAsyncKeyState(VK_LEFT) | HookGetAsyncKeyState(VK_RIGHT)) & 0x8000)) {   /* stick and keys come first */
+        x = g_gy.roll / 10.0f / g_cfg.gyAngle; dz = 2.5f / g_cfg.gyAngle; gyro = 1;
+        if (fabsf(x) <= dz) x = dz * 1.001f;             /* level: straight on, held there */
+    }
     /* The handlebar must not jump: an instant full lock makes the bike skid
      * (tyre screech, like braking). Move toward the stick position at most
      * STEER_RATE per frame -- the arrow keys move it 5 per frame. */
-    enum { STEER_RATE = 6 };
+    const int STEER_RATE = gyro == 2 ? 24 : 6;
     static int cur = 0x80;
     int target;
     if (fabsf(x) > dz) {
@@ -550,6 +749,7 @@ static void PadName(int c, wchar_t* out, int n) {
         L"D-pad right", L"Guide / PS", L"Touchpad", L"?", L"Left stick left", L"Left stick right",
         L"Left stick up", L"Left stick down" };
     const wchar_t** nm = g_lang ? nmEn : nmIt;
+    if (c >= 200) { wsprintfW(out, TR(L"Asse %c %s (pedale)", L"Axis %c %s (pedal)"), "XYZRUV"[((c - 200) >> 1) % 6], c & 1 ? L"+" : L"-"); return; }
     if (c >= 100) { wsprintfW(out, TR(L"Pulsante %d", L"Button %d"), c - 100); return; }
     lstrcpynW(out, (c >= 0 && c < (int)(sizeof(nmIt) / sizeof(nmIt[0]))) ? nm[c] : L"?", n);
 }
@@ -557,12 +757,13 @@ static void PadName(int c, wchar_t* out, int n) {
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
        ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG, ID_EXTRACT,
-       ID_TEXEXTRACT, ID_NATIVE, ID_AA, ID_HZ, ID_VSYNC, ID_HUD, ID_HUDSCORE, ID_HUDREV, ID_KEY0 = 200, ID_PAD0 = 300 };
+       ID_TEXEXTRACT, ID_NATIVE, ID_AA, ID_HZ, ID_VSYNC, ID_HUD, ID_HUDSCORE, ID_HUDREV, ID_HUDRES, ID_FREEPLAY, ID_INTRES, ID_FPS, ID_SHARP, ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
+    HWND dzLbl; int dzGyro; LONG axBase[6];
     HWND wnd, res, full, win, steer, dz, padname, hint, keyBtn[NACT], padBtn[NACT];
     HWND lkId, lkMode, lkPeer, lkPort, lkInfo, lkPeerLbl, lkPortLbl;
-    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native, aa, hz, vsync, hud, hudScore, hudRev;
+    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native, aa, hz, vsync, hud, hudScore, hudRev, hudRes, freePlay, intRes, fps, sharp;
     int hzList[24], nhz;
     int nmon; RECT monRc[8]; char monName[8][40];
     HFONT font, bold;
@@ -591,10 +792,11 @@ static void LStartCapture(int kind, int act) {
     L.capture = kind; L.capAct = act;
     for (int vk = 0; vk < 256; vk++) L.keyBase[vk] = (g_realGAKS(vk) & 0x8000) ? 1 : 0;
     L.padBase = g_pad.mask; L.rawBase = g_pad.raw;
+    for (int i = 0; i < 6; i++) L.axBase[i] = g_pad.ax[i];
     SetWindowTextW(L.hint, kind == 1 ? TR(L"Premi il tasto da assegnare.  Esc = annulla,  Canc = nessun tasto.",
                                           L"Press the key to assign.  Esc = cancel,  Delete = no key.")
-                                     : TR(L"Premi il pulsante del joypad.  Esc = annulla,  Canc = nessun pulsante.",
-                                          L"Press the gamepad button.  Esc = cancel,  Delete = no button."));
+                                     : TR(L"Premi il pulsante o il pedale.  Esc = annulla,  Canc = nessun pulsante.",
+                                          L"Press the button or the pedal.  Esc = cancel,  Delete = no button."));
     SetFocus(L.wnd);
     LRefreshButtons();
 }
@@ -623,6 +825,10 @@ static void LPollCapture(void) {
         }
     } else {
         unsigned m = (unsigned)g_pad.mask, r = (unsigned)g_pad.raw;
+        for (int i = 1; g_pad.generic && i < 6; i++) {           /* a pedal (not the wheel itself, X) */
+            LONG d = g_pad.ax[i] - L.axBase[i];
+            if (d > 350 || d < -350) { g_cfg.pad[L.capAct] = 200 + 2 * i + (d > 0); LEndCapture(); return; }
+        }
         L.padBase &= (LONG)m; L.rawBase &= (LONG)r;              /* released buttons can be captured again */
         unsigned nm = m & ~(unsigned)L.padBase, nr = r & ~(unsigned)L.rawBase;
         for (int c = 1; c < 32; c++) if (nm & (1u << c)) { g_cfg.pad[L.capAct] = c; LEndCapture(); return; }
@@ -806,6 +1012,24 @@ static void LSetTitle(void) {
 }
 
 static void LLinkEnable(void);
+/* the dead zone of the stick, or how far the pad must turn when it steers with the gyroscope */
+static void LFillDz(void) {
+    wchar_t s[16];
+    L.dzGyro = g_cfg.steer == 5 ? 2 : g_cfg.steer == 2 || g_cfg.steer == 3;
+    SetWindowTextW(L.dzLbl, L.dzGyro == 2 ? TR(L"Corsa usata:", L"Travel used:") : L.dzGyro ? TR(L"Angolo max:", L"Max angle:") : TR(L"Zona morta:", L"Dead zone:"));
+    SendMessageW(L.dz, CB_RESETCONTENT, 0, 0);
+    if (L.dzGyro == 2) {
+        for (int i = 1; i <= 10; i++) { wsprintfW(s, L"%d%%", i * 10); SendMessageW(L.dz, CB_ADDSTRING, 0, (LPARAM)s); }
+        SendMessageW(L.dz, CB_SETCURSEL, (g_cfg.whTravel + 5) / 10 - 1, 0);
+    } else if (L.dzGyro) {
+        for (int i = 0; i <= 9; i++) { wsprintfW(s, L"%d\x00B0", 15 + i * 5); SendMessageW(L.dz, CB_ADDSTRING, 0, (LPARAM)s); }
+        int k = (g_cfg.gyAngle - 13) / 5; SendMessageW(L.dz, CB_SETCURSEL, k < 0 ? 0 : k > 9 ? 9 : k, 0);
+    } else {
+        for (int i = 0; i <= 8; i++) { wsprintfW(s, L"%d%%", i * 5); SendMessageW(L.dz, CB_ADDSTRING, 0, (LPARAM)s); }
+        int k = (g_cfg.deadzone + 2) / 5; SendMessageW(L.dz, CB_SETCURSEL, k > 8 ? 8 : k, 0);
+    }
+}
+
 static void LFillControls(void);
 static void LReadControls(void);
 static int g_lkItemsLocal;
@@ -850,6 +1074,11 @@ static void LFillControls(void) {
     SendMessageW(L.vsync, BM_SETCHECK, g_natVsync ? BST_CHECKED : BST_UNCHECKED, 0);
     { int hi = (g_hudScale + 5) / 10 - 5; if (hi < 0) hi = 0; if (hi > 10) hi = 10; SendMessageW(L.hud, CB_SETCURSEL, hi, 0); }
     SendMessageW(L.hudScore, CB_SETCURSEL, g_hudScorePos, 0); SendMessageW(L.hudRev, CB_SETCURSEL, g_hudRevPos, 0);
+    SendMessageW(L.hudRes, CB_SETCURSEL, g_hudResults, 0);
+    SendMessageW(L.intRes, CB_SETCURSEL, g_natScale >= 400 ? 4 : g_natScale >= 300 ? 3 : g_natScale >= 200 ? 2 : g_natScale >= 150 ? 1 : 0, 0);
+    SendMessageW(L.sharp, CB_SETCURSEL, (g_natSharp + 5) / 10, 0);
+    SendMessageW(L.fps, CB_SETCURSEL, g_natFps == 0 ? 3 : g_natFps >= 240 ? 2 : g_natFps >= 120 ? 1 : 0, 0);
+    SendMessageW(L.freePlay, BM_SETCHECK, g_freePlay ? BST_CHECKED : BST_UNCHECKED, 0);
     LFillRefresh();
     SendMessageW(L.aspect, CB_SETCURSEL, g_cfg.aspect, 0);
     SendMessageW(L.mon, CB_RESETCONTENT, 0, 0);
@@ -862,9 +1091,8 @@ static void LFillControls(void) {
     LFillPadDevices();
     LVideoInfo();
     SendMessageW(L.musVol, CB_SETCURSEL, g_cfg.musVol / 10, 0);
-    SendMessageW(L.steer, CB_SETCURSEL, g_cfg.steer ? 1 : 0, 0);
-    int dzi = (g_cfg.deadzone + 2) / 5; if (dzi > 8) dzi = 8;
-    SendMessageW(L.dz, CB_SETCURSEL, dzi, 0);
+    SendMessageW(L.steer, CB_SETCURSEL, g_cfg.steer, 0);
+    LFillDz();
     SendMessageW(L.lkMode, CB_SETCURSEL, g_cfg.linkUdp ? 0 : 1, 0);
     g_lkItemsLocal = -1; LLinkItems();
     SendMessageW(L.lkId, CB_SETCURSEL, !g_cfg.linkId ? 0 : !g_cfg.linkUdp ? 1 : g_cfg.linkId, 0);
@@ -872,6 +1100,12 @@ static void LFillControls(void) {
     char port[16]; wsprintfA(port, "%d", g_cfg.linkPort); SetWindowTextA(L.lkPort, port);
     LLinkEnable();
     LRefreshButtons();
+}
+
+static void LReadSteer(void) {
+    int d = (int)SendMessageW(L.dz, CB_GETCURSEL, 0, 0), st = (int)SendMessageW(L.steer, CB_GETCURSEL, 0, 0);
+    if (d >= 0) { if (L.dzGyro == 2) g_cfg.whTravel = 10 + d * 10; else if (L.dzGyro) g_cfg.gyAngle = 15 + d * 5; else g_cfg.deadzone = d * 5; }
+    if (st >= 0) g_cfg.steer = st;
 }
 
 static void LReadControls(void) {
@@ -891,6 +1125,13 @@ static void LReadControls(void) {
     { int q1 = (int)SendMessageW(L.hudScore, CB_GETCURSEL, 0, 0), q2 = (int)SendMessageW(L.hudRev, CB_GETCURSEL, 0, 0);
       g_hudScorePos = q1 > 0 ? q1 & 3 : 0; g_hudRevPos = q2 > 0 ? q2 & 3 : 0;
       PutInt("Video", "HudScorePos", g_hudScorePos); PutInt("Video", "HudRevPos", g_hudRevPos); }
+    g_freePlay = SendMessageW(L.freePlay, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    g_hudResults = SendMessageW(L.hudRes, CB_GETCURSEL, 0, 0) == 1; PutInt("Video", "HudResults", g_hudResults);
+    { static const int ks[5] = { 100, 150, 200, 300, 400 }, kf[4] = { 60, 120, 240, 0 };
+      int i2 = (int)SendMessageW(L.intRes, CB_GETCURSEL, 0, 0), f2 = (int)SendMessageW(L.fps, CB_GETCURSEL, 0, 0);
+      g_natScale = ks[i2 > 0 && i2 < 5 ? i2 : 0]; g_natFps = kf[f2 > 0 && f2 < 4 ? f2 : 0];
+      PutInt("Video", "InternalScale", g_natScale); PutInt("Video", "FrameRate", g_natFps);
+      int s2 = (int)SendMessageW(L.sharp, CB_GETCURSEL, 0, 0); if (s2 >= 0) g_natSharp = s2 * 10; PutInt("Video", "Sharpness", g_natSharp); }
     WritePrivateProfileStringA("Video", "Renderer", g_natOn ? "native" : "original", g_ini);
     int a = (int)SendMessageW(L.aspect, CB_GETCURSEL, 0, 0); g_cfg.aspect = a >= 0 && a < NASPECT ? a : 0;
     int mi = (int)SendMessageW(L.mon, CB_GETCURSEL, 0, 0);
@@ -900,9 +1141,7 @@ static void LReadControls(void) {
         g_cfg.width = m.right - m.left; g_cfg.height = m.bottom - m.top;
     }
     LReadPadDevice();
-    g_cfg.steer = (int)SendMessageW(L.steer, CB_GETCURSEL, 0, 0) == 1;
-    int d = (int)SendMessageW(L.dz, CB_GETCURSEL, 0, 0);
-    if (d >= 0) g_cfg.deadzone = d * 5;
+    LReadSteer();
     int id = (int)SendMessageW(L.lkId, CB_GETCURSEL, 0, 0);
     if (SendMessageW(L.lkMode, CB_GETCURSEL, 0, 0) == 1) g_cfg.linkId = id > 0 ? (g_cfg.linkId ? g_cfg.linkId : 1) : 0;
     else g_cfg.linkId = id >= 0 && id <= 2 ? id : 0;
@@ -996,6 +1235,22 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             else lstrcpyW(s, TR(L"Non collegato", L"Not connected"));
             SetWindowTextW(L.padname, s);
         }
+        static wchar_t lastHint[160];
+        if (g_cfg.steer >= 2 && !L.capture) {            /* what the gyroscope says, live */
+            wchar_t s[160];
+            if (g_cfg.steer == 5) {
+                int px = (int)g_pad.lx1000 / 10;
+                if (!g_pad.connected) lstrcpyW(s, TR(L"Volante non trovato: collegalo e sceglilo alla voce Joypad.", L"No wheel: connect it and pick it as the gamepad."));
+                else wsprintfW(s, TR(L"Volante: %d%%. Per i pedali clicca Accelera / Frena (colonna Joypad) e premili.",
+                                     L"Wheel: %d%%. Pedals: click Accelerate / Brake (Gamepad column) and press them."), px);
+            }
+            else if (!g_gy.ok) lstrcpyW(s, TR(L"Giroscopio non trovato: serve un DualSense o un DualShock 4 (USB o Bluetooth).",
+                                         L"No gyroscope: a DualSense or a DualShock 4 is needed (USB or Bluetooth)."));
+            else wsprintfW(s, TR(L"Giroscopio: sterzo %d\x00B0, manubrio %d\x00B0. Inclina il joypad; alza il davanti per il manubrio su.",
+                                 L"Gyroscope: steering %d\x00B0, bars %d\x00B0. Tilt the pad; lift its front for handlebars up."),
+                           g_gy.roll / 10, g_gy.pitch / 10);
+            if (lstrcmpW(s, lastHint)) { lstrcpyW(lastHint, s); SetWindowTextW(L.hint, s); }
+        } else lastHint[0] = 0;
         return 0;
     }
     case WM_COMMAND: {
@@ -1004,12 +1259,13 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (id >= ID_PAD0 && id < ID_PAD0 + NACT) { LStartCapture(2, id - ID_PAD0); return 0; }
         if (id == ID_DEFAULTS) {
             for (int i = 0; i < NACT; i++) { g_cfg.key[i] = kGameVk[i]; g_cfg.pad[i] = kDefPad[i]; }
-            g_cfg.deadzone = 15; LEndCapture(); LFillControls(); return 0;
+            g_cfg.deadzone = 15; g_cfg.gyAngle = 35; g_cfg.gyUp = 22; g_cfg.whTravel = 40; LEndCapture(); LFillControls(); return 0;
         }
         if ((id == ID_LKID || id == ID_LKMODE) && HIWORD(w) == CBN_SELCHANGE) { LUpdateProfile(); LLinkEnable(); LVideoInfo(); return 0; }
         if ((id == ID_FULL || id == ID_WIN || id == ID_BORD) && HIWORD(w) == BN_CLICKED) { LVideoInfo(); return 0; }
         if (id == ID_MON && HIWORD(w) == CBN_SELCHANGE) LFillRefresh();
         if ((id == ID_RES || id == ID_ASPECT || id == ID_MON) && HIWORD(w) == CBN_SELCHANGE) { LVideoInfo(); return 0; }
+        if (id == ID_STEER && HIWORD(w) == CBN_SELCHANGE) { LReadSteer(); LFillDz(); if (!L.capture) LEndCapture(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_DROPDOWN) { LReadPadDevice(); LFillPadDevices(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_SELCHANGE) { LReadPadDevice(); return 0; }
         if (id == ID_EXTRACT) {
@@ -1118,8 +1374,8 @@ static int RunLauncher(void) {
     float k = dpi / 96.0f;
 #define S(v) ((int)((v) * k + 0.5f))
     const int LK = 118;                     /* height of the link group */
-    const int V = 248;                      /* extra height of the video group (+ music, texture, renderer, picture and HUD rows) */
-    int W = S(560), rowH = S(30), top = S(204 + LK + V), H = top + NACT * rowH + S(118);
+    const int V = 278;                      /* extra height of the video group (+ music, texture, renderer, picture and HUD rows) */
+    int W = S(560), rowH = S(27), top = S(204 + LK + V), H = top + NACT * rowH + S(118);
     RECT r = { 0, 0, W, H };
     DWORD st = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRectEx(&r, st, FALSE, 0);
@@ -1172,8 +1428,7 @@ static int RunLauncher(void) {
         LMake(L"STATIC", TR(L"Texture HD:", L"HD textures:"), 0, S(26), S(184), S(92), S(20), 0);
         LMake(L"BUTTON", haveTex ? TR(L"Estrai di nuovo le texture...", L"Extract the textures again...")
                                  : TR(L"Estrai le texture dal gioco...", L"Extract the textures from the game..."),
-              BS_PUSHBUTTON | WS_TABSTOP, S(250), S(179), S(210), S(26), ID_TEXEXTRACT);
-        if (!haveTex) LMake(L"STATIC", TR(L"(non ancora fatto)", L"(not done yet)"), 0, S(466), S(184), S(80), S(20), 0);
+              BS_PUSHBUTTON | WS_TABSTOP, S(120), S(179), S(214), S(26), ID_TEXEXTRACT);
         L.native = LMake(L"BUTTON", TR(L"Renderer nativo Direct3D 11 (consigliato: pi\x00f9 fluido, texture HD senza cali)",
                                        L"Native Direct3D 11 renderer (recommended: smoother, HD textures without drops)"),
                          BS_AUTOCHECKBOX | WS_TABSTOP, S(26), S(212), S(510), S(22), ID_NATIVE);
@@ -1187,7 +1442,24 @@ static int RunLauncher(void) {
         LMake(L"STATIC", TR(L"Scala HUD:", L"HUD size:"), 0, S(26), S(276), S(92), S(20), 0);
         L.hud = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(272), S(80), S(300), ID_HUD);
         for (int i = 5; i <= 15; i++) { wchar_t v2[16]; wsprintfW(v2, L"%d%%", i * 10); SendMessageW(L.hud, CB_ADDSTRING, 0, (LPARAM)v2); }
-        LMake(L"STATIC", TR(L"(punteggio, tempo, contagiri e scritte)", L"(score, time, rev counter and lettering)"), 0, S(214), S(276), S(320), S(20), 0);
+        LMake(L"STATIC", TR(L"Punteggi finali:", L"Final scores:"), 0, S(214), S(276), S(110), S(20), 0);
+        L.hudRes = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(326), S(272), S(208), S(200), ID_HUDRES);
+        SendMessageW(L.hudRes, CB_ADDSTRING, 0, (LPARAM)TR(L"Ai lati dello schermo", L"At the sides of the screen"));
+        SendMessageW(L.hudRes, CB_ADDSTRING, 0, (LPARAM)TR(L"Originale, al centro", L"Original, in the middle"));
+        LMake(L"STATIC", TR(L"Ris. interna:", L"Internal res.:"), 0, S(26), S(336), S(92), S(20), 0);
+        L.intRes = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(332), S(150), S(200), ID_INTRES);
+        SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)TR(L"Come lo schermo", L"As the screen"));
+        SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)L"1.5x");
+        SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)TR(L"2x (1080p: 4K)", L"2x (1080p: 4K)"));
+        SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)L"3x (1080p: 6K)"); SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)L"4x (1080p: 8K)");
+        LMake(L"STATIC", TR(L"Fluidit\x00e0:", L"Frame rate:"), 0, S(286), S(336), S(80), S(20), 0);
+        L.fps = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(370), S(332), S(164), S(200), ID_FPS);
+        SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)TR(L"60 fps (originale)", L"60 fps (original)"));
+        SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)L"120 fps"); SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)L"240 fps");
+        SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)TR(L"Senza limite", L"Unlimited"));
+        LMake(L"STATIC", TR(L"Nitidezza:", L"Sharpness:"), 0, S(346), S(184), S(66), S(20), 0);
+        L.sharp = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(414), S(180), S(120), S(300), ID_SHARP);
+        for (int i = 0; i <= 10; i++) { wchar_t v2[24]; wsprintfW(v2, i ? L"%d%%" : TR(L"Spenta", L"Off"), i * 10); SendMessageW(L.sharp, CB_ADDSTRING, 0, (LPARAM)v2); }
         LMake(L"STATIC", TR(L"Punteggio:", L"Score:"), 0, S(26), S(306), S(92), S(20), 0);
         L.hudScore = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(302), S(150), S(200), ID_HUDSCORE);
         LMake(L"STATIC", TR(L"Contagiri:", L"Rev counter:"), 0, S(286), S(306), S(80), S(20), 0);
@@ -1221,9 +1493,12 @@ static int RunLauncher(void) {
     L.steer = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(120), S(122 + LK + V), S(220), S(200), ID_STEER);
     SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)TR(L"Tastiera / joypad (analogico)", L"Keyboard / gamepad (analog)"));
     SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)L"Mouse");
-    LMake(L"STATIC", TR(L"Zona morta:", L"Dead zone:"), 0, S(360), S(126 + LK + V), S(80), S(20), 0);
+    SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)TR(L"Giroscopio: sterzo e manubrio su", L"Gyroscope: steering + bars up"));
+    SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)TR(L"Giroscopio: solo sterzo", L"Gyroscope: steering only"));
+    SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)TR(L"Giroscopio: solo manubrio su", L"Gyroscope: bars up only"));
+    SendMessageW(L.steer, CB_ADDSTRING, 0, (LPARAM)TR(L"Volante da guida", L"Steering wheel"));
+    L.dzLbl = LMake(L"STATIC", TR(L"Zona morta:", L"Dead zone:"), 0, S(360), S(126 + LK + V), S(80), S(20), 0);
     L.dz = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(444), S(122 + LK + V), S(90), S(250), ID_DZ);
-    for (int i = 0; i <= 8; i++) { wchar_t s[8]; wsprintfW(s, L"%d%%", i * 5); SendMessageW(L.dz, CB_ADDSTRING, 0, (LPARAM)s); }
     LMake(L"STATIC", TR(L"Joypad:", L"Gamepad:"), 0, S(26), S(160 + LK + V), S(90), S(20), 0);
     L.padDev = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(120), S(156 + LK + V), S(220), S(300), ID_PADDEV);
     L.padname = LMake(L"STATIC", L"", SS_ENDELLIPSIS | SS_NOPREFIX, S(360), S(160 + LK + V), S(176), S(20), ID_PADNAME);
@@ -1240,6 +1515,8 @@ static int RunLauncher(void) {
     int by = top + NACT * rowH + S(8);
     L.hint = LMake(L"STATIC", L"", 0, S(26), by, S(510), S(20), ID_HINT);
     int bb = H - S(44);
+    L.freePlay = LMake(L"BUTTON", TR(L"Free play (si gioca senza gettoni: basta Start)", L"Free play (no coins: just press Start)"),
+                       BS_AUTOCHECKBOX | WS_TABSTOP, S(26), bb - S(27), S(500), S(22), ID_FREEPLAY);
     LMake(L"BUTTON", TR(L"Ripristina predefiniti", L"Restore defaults"), BS_PUSHBUTTON | WS_TABSTOP, S(12), bb, S(150), S(32), ID_DEFAULTS);
     L.lang = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(172), bb + S(5), S(136), S(200), ID_LANG);
     SendMessageW(L.lang, CB_ADDSTRING, 0, (LPARAM)TR(L"Lingua: automatica", L"Language: automatic"));
@@ -1310,7 +1587,7 @@ static void ApplySettings(void) {
     }
     g_aspect = kAspect[g_cfg.aspect];
     g_musGain = g_cfg.musVol * 410 / 100;          /* external music volume chosen in the launcher (100 % = 1.6x, see MusInit) */
-    *G_STEER_MODE = g_cfg.steer ? 1 : 0;
+    *G_STEER_MODE = g_cfg.steer == 1;
     *G_WINDOWED = g_cfg.windowed || g_natOn ? 1 : 0;      /* native renderer: always a window (fullscreen = borderless) */
     *G_FULLSCREEN = g_cfg.windowed || g_natOn ? 0 : 1;
     int gw = g_cfg.width, gh = g_cfg.height;
@@ -1326,10 +1603,114 @@ static void ApplySettings(void) {
     }
 }
 
+/* ---------------------------------------------------------------- 4 GB of memory
+ * radikalb.exe is a 32-bit program without the "large address aware" mark: 2 GB
+ * of addresses, and loading the enlarged textures takes nearly all of them.  The
+ * mark has to be in the file before the program starts, so (only when the player
+ * agrees) the exe is renamed, a copy with that single bit set takes its name, and
+ * the game is started again.  [Launcher] Memory4GB: 1 = refused, 2 = refused with
+ * enlarged textures in the folder. */
+static int LaaWriteCopy(const WCHAR* exe, const WCHAR* tmp) {
+    int ok = 0; DWORD n = 0, w = 0, size;
+    unsigned char* b = NULL;
+    HANDLE f = CreateFileW(exe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    size = GetFileSize(f, NULL);
+    if (size >= 4096 && size <= 8u << 20 && (b = (unsigned char*)malloc(size)) && ReadFile(f, b, size, &n, NULL) && n == size) {
+        IMAGE_DOS_HEADER* dh = (IMAGE_DOS_HEADER*)b;
+        if (dh->e_magic == IMAGE_DOS_SIGNATURE && dh->e_lfanew > 0 && (DWORD)dh->e_lfanew < size - sizeof(IMAGE_NT_HEADERS32)) {
+            IMAGE_NT_HEADERS32* nh = (IMAGE_NT_HEADERS32*)(b + dh->e_lfanew);
+            if (nh->Signature == IMAGE_NT_SIGNATURE && nh->FileHeader.Machine == IMAGE_FILE_MACHINE_I386
+                && !(nh->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE)
+                && !nh->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].Size) {       /* signed: leave it alone */
+                nh->FileHeader.Characteristics |= IMAGE_FILE_LARGE_ADDRESS_AWARE;
+                ok = 1;
+            }
+        }
+    }
+    CloseHandle(f);
+    if (ok) {
+        ok = 0;
+        f = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            ok = WriteFile(f, b, size, &w, NULL) && w == size && FlushFileBuffers(f);
+            CloseHandle(f);
+            if (!ok) DeleteFileW(tmp);
+        }
+    }
+    free(b);
+    return ok;
+}
+
+/* 1: patched, the new copy of the game is running, this one has to quit */
+static int LaaOffer(int test) {
+    unsigned char* base = (unsigned char*)GetModuleHandleA(NULL);
+    IMAGE_NT_HEADERS32* nh = (IMAGE_NT_HEADERS32*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    if (nh->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) return 0;
+    if (GetEnvironmentVariableA("RB_LAADONE", NULL, 0)) return 0;          /* already tried: never in a loop */
+    int tex = g_texRepN > 0, said = GetPrivateProfileIntA("Launcher", "Memory4GB", 0, g_ini);
+    if (!test && (said >= 2 || (said == 1 && !tex))) return 0;
+    if (!test && MessageBoxW(NULL,
+            TR(L"Questo radikalb.exe può usare al massimo 2 GB di memoria: le texture HD ci stanno a malapena "
+               L"e il gioco potrebbe chiudersi o mostrare le texture normali.\n\n"
+               L"Vuoi attivare i 4 GB? Cambia un solo bit dell'eseguibile; l'originale resta nella cartella "
+               L"con il nome radikalb_2gb.exe. Poi il gioco riparte da solo.\n\n"
+               L"Senza texture HD puoi anche rispondere No.",
+               L"This radikalb.exe can use 2 GB of memory at most: the HD textures barely fit, "
+               L"and the game may close or show the normal textures.\n\n"
+               L"Enable 4 GB? It changes a single bit of the executable; the original stays in the folder "
+               L"as radikalb_2gb.exe. Then the game restarts by itself.\n\n"
+               L"Without HD textures you can answer No."),
+            L"Radikal Bikers", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) {
+        PutInt("Launcher", "Memory4GB", tex ? 2 : 1);
+        return 0;
+    }
+    WCHAR exe[MAX_PATH], tmp[MAX_PATH + 16], bak[MAX_PATH + 32];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    int ok = 0;
+    if (n > 4 && n < MAX_PATH && !lstrcmpiW(exe + n - 4, L".exe")) {
+        lstrcpyW(tmp, exe); lstrcatW(tmp, L".new");
+        for (int i = 1; i < 50; i++) {                                   /* a free name for the original */
+            WCHAR num[24] = L"_2gb.exe";
+            if (i > 1) wsprintfW(num, L"_2gb (%d).exe", i);
+            lstrcpyW(bak, exe); bak[n - 4] = 0; lstrcatW(bak, num);
+            if (GetFileAttributesW(bak) == INVALID_FILE_ATTRIBUTES) break;
+            bak[0] = 0;
+        }
+        if (bak[0] && LaaWriteCopy(exe, tmp)) {
+            if (!MoveFileW(exe, bak)) DeleteFileW(tmp);
+            else if (MoveFileW(tmp, exe)) ok = 1;
+            else { MoveFileW(bak, exe); DeleteFileW(tmp); }
+        }
+    }
+    if (!ok) {
+        if (!test) MessageBoxW(NULL,
+            TR(L"Non è stato possibile cambiare l'eseguibile: controlla di poter scrivere nella cartella del gioco. "
+               L"Il gioco parte com'era.",
+               L"The executable could not be changed: check that the game folder is writable. The game starts as it was."),
+            L"Radikal Bikers", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+        return 0;
+    }
+    STARTUPINFOW si; PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si); si.cb = sizeof si;
+    SetEnvironmentVariableA("RB_LAADONE", "1");
+    if (!CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        MoveFileW(exe, tmp);                                             /* it does not start: the original back */
+        if (MoveFileW(bak, exe)) DeleteFileW(tmp); else MoveFileW(tmp, exe);
+        return 0;
+    }
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    return 1;
+}
+
 static INT_PTR WINAPI HookDialogBoxParamA(HINSTANCE inst, LPCSTR tmpl, HWND parent, DLGPROC proc, LPARAM lp) {
     (void)inst; (void)tmpl; (void)parent; (void)proc; (void)lp;
     char env[8];
     int play;
+    {   /* 2 GB exe: offered before anything else (tests: RB_LAATEST=1 says yes) */
+        int test = GetEnvironmentVariableA("RB_LAATEST", NULL, 0) != 0;
+        if ((test || !GetEnvironmentVariableA("RB_AUTOSTART", NULL, 0)) && LaaOffer(test)) return 2;
+    }
     /* two copies on this PC: each one has its own settings */
     if (g_cfg.linkId && !g_cfg.linkUdp) {
         g_profile = LinkClaimLocal();
@@ -1416,4 +1797,5 @@ static void InstallInputAndLauncher(void) {
     PatchRel32(INPUT_CALL_SITE, 0xE8, INPUT_FUNC, (void*)InputWrapper);
     PatchRel32(INPUT_JMP_SITE, 0xE9, INPUT_FUNC, (void*)InputWrapper);
     CreateThread(NULL, 0, PadThread, NULL, 0, NULL);
+    CreateThread(NULL, 0, GyroThread, NULL, 0, NULL);
 }
