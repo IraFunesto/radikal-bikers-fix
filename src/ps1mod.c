@@ -721,9 +721,7 @@ static void PmLabelDraw(void* ctx, void* atlas, int c, const wchar_t* t) {
     }
     SelectObject(dc, of); DeleteObject(f); SelectObject(dc, ob); DeleteObject(bm); DeleteDC(dc);
     D3D11_BOX box = { (UINT)(c * PM_LW), 8192 + PM_EXT, 0, (UINT)((c + 1) * PM_LW), 8192 + PM_EXT + PM_LH, 1 };
-    NatLock();
     ID3D11DeviceContext_UpdateSubresource((ID3D11DeviceContext*)ctx, (ID3D11Resource*)atlas, 0, &box, px, PM_LW * 2, 0);
-    NatUnlock();
 }
 static float PmExtra(int s);
 static int PmLabel(void* ctx, void* atlas, const float* F, const unsigned* W, float* vx, float* vy, unsigned k, float xmax, float* a, float* b, float* cc, unsigned* d, float* e) {

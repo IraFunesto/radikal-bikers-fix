@@ -557,11 +557,10 @@ static int SkyShiftPoly(unsigned* dst, const unsigned* src, unsigned len, int dx
 }
 
 /* the names of the list's polygons (see FaceSeen) */
-static unsigned g_faceAt[POLY_CAP + 64]; static unsigned short g_faceObj[POLY_CAP + 64];
+static unsigned g_faceAt[POLY_CAP + 64];
 static void FaceShift(unsigned n, unsigned add) {           /* something was put at the start of the list */
     if (n + add > POLY_CAP) return;
     memmove(g_faceAt + add, g_faceAt, n * sizeof g_faceAt[0]); memset(g_faceAt, 0, add * sizeof g_faceAt[0]);
-    memmove(g_faceObj + add, g_faceObj, n * sizeof g_faceObj[0]);
 }
 
 static void ExtendSky(void) {
@@ -857,16 +856,13 @@ static void CullTestScan(void) {
     if (!(frame % 60)) { char line[64]; DWORD w2; int len = wsprintfA(line, "f%u extra objects %u (on screen %d)\r\n", frame, nx, vis); WriteFile(f, line, len, &w2, NULL); }
 }
 
-/* Which face of which object each polygon of the list is (for the pictures between frames, tween.c).
+/* Which face of the model ROM each polygon of the list is (the explosions' last model is left out by it).
    The DSP notes the header of every face it starts on (0x40F8F5): its address in the model ROM is the
-   face's name; the object is the last one accepted, placed at (R5, R6, R7) in front of the camera. */
-#define TWO_MAX 2048
-typedef struct { float t[3], r; } TwObj;
-static TwObj g_twObj[TWO_MAX]; static unsigned g_twObjN;
+   face's name. */
 unsigned g_faceRet = 0x0040F8FA;
 void __cdecl FaceSeen(unsigned ar0) {
     unsigned at = *POLY_COUNT;
-    if (at < POLY_CAP) { g_faceAt[at] = ar0 & 0xffffff; g_faceObj[at] = (unsigned short)g_twObjN; }
+    if (at < POLY_CAP) g_faceAt[at] = ar0 & 0xffffff;
 }
 void FaceStub(void);
 __asm__(
@@ -884,9 +880,6 @@ __asm__(
 
 void __cdecl ObjectAccepted(void) {
     unsigned at = *POLY_COUNT;
-    if (at == 0 && g_twObjN) g_twObjN = 0;
-    if (g_twObjN < TWO_MAX - 1) { TwObj* o = &g_twObj[++g_twObjN]; o->t[0] = *(volatile float*)0x499004; o->t[1] = *(volatile float*)0x490014; o->t[2] = g_cz; o->r = g_cr; }
-    else g_twObjN = TWO_MAX - 1;
     if (g_riskOpen) { g_riskEnd[g_riskN - 1] = at; g_riskOpen = 0; }   /* the previous risky object ends here */
     if (g_xtOpen) { g_xtEnd[g_xtN - 1] = at; g_xtOpen = 0; }
     if (g_cullTest) CullTestNote();
@@ -1861,10 +1854,45 @@ static void NpcPreviewFrame(void) {
 #include "ssmenu.c"
 #endif
 
+/* A crash inside Windows itself (ntdll): one line per crash in radikalb_crash.log, with the
+   modules found on the stack, so the program that caused it can be named (e.g. a capture tool) */
+static void CrashMod(char* out, int n, DWORD a) {
+    HMODULE m = NULL; char f[MAX_PATH]; out[0] = 0;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)a, &m) || !m) return;
+    if (!GetModuleFileNameA(m, f, sizeof f)) return;
+    char* b = strrchr(f, 92); wsprintfA(out, "%s+%X", b ? b + 1 : f, (unsigned)(a - (DWORD)m)); (void)n;
+}
+static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS* ep) {
+    static volatile LONG once;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    HMODULE nt = GetModuleHandleA("ntdll.dll"), m = NULL;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)ep->ExceptionRecord->ExceptionAddress, &m) || m != nt) return EXCEPTION_CONTINUE_SEARCH;
+    if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    char path[MAX_PATH], *q; GetModuleFileNameA(NULL, path, MAX_PATH); q = strrchr(path, 92); strcpy(q ? q + 1 : path, "radikalb_crash.log");
+    HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return EXCEPTION_CONTINUE_SEARCH;
+    char b[4096], t[160]; int n; DWORD w; SYSTEMTIME st; GetLocalTime(&st); CONTEXT* c = ep->ContextRecord;
+    CrashMod(t, sizeof t, c->Eip);
+    n = wsprintfA(b, "%04d-%02d-%02d %02d:%02d:%02d thread %u at %s eax=%08X ecx=%08X edi=%08X esi=%08X addr=%08X stack:",
+                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, (unsigned)GetCurrentThreadId(), t,
+                  (unsigned)c->Eax, (unsigned)c->Ecx, (unsigned)c->Edi, (unsigned)c->Esi, (unsigned)ep->ExceptionRecord->ExceptionInformation[1]);
+    DWORD* sp = (DWORD*)c->Esp; int k = 0;
+    for (int i = 0; i < 1024 && k < 24 && n < (int)sizeof b - 200; i++) {
+        if (IsBadReadPtr(sp + i, 4)) break;
+        DWORD v = sp[i]; MEMORY_BASIC_INFORMATION mb;
+        if (v < 0x10000 || !VirtualQuery((void*)v, &mb, sizeof mb) || !(mb.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE))) continue;
+        CrashMod(t, sizeof t, v); if (!t[0]) wsprintfA(t, "?%08X", (unsigned)v);
+        n += wsprintfA(b + n, " %s", t); k++;
+    }
+    b[n++] = 13; b[n++] = 10; WriteFile(f, b, n, &w, NULL); CloseHandle(f);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
     (void)reserved;
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hinst);
+        AddVectoredExceptionHandler(0, CrashVeh);
         InstallDebugBreakFix();
         InstallDepthHook();
         WidenXClamp();
@@ -1890,9 +1918,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved) {
             g_natVsync = GetPrivateProfileIntA("Video", "VSync", 1, ni) != 0;
             g_natHz = GetPrivateProfileIntA("Video", "RefreshRate", 0, ni);
             g_natScale = GetPrivateProfileIntA("Video", "InternalScale", 100, ni);
-            g_natFps = GetPrivateProfileIntA("Video", "FrameRate", 60, ni);
             g_natSharp = GetPrivateProfileIntA("Video", "Sharpness", 0, ni); if (g_natSharp < 0) g_natSharp = 0; if (g_natSharp > 100) g_natSharp = 100;
-            if (g_natFps < 0 || (g_natFps > 0 && g_natFps < 60)) g_natFps = 60;
             g_hudScale = GetPrivateProfileIntA("Video", "HudScale", 100, ni);
             if (GetEnvironmentVariableA("RB_HUD", v, sizeof v)) g_hudScale = atoi(v);
             if (g_hudScale < 30 || g_hudScale > 200) g_hudScale = 100;

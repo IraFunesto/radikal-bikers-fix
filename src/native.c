@@ -267,17 +267,20 @@ typedef struct { float a[4], b[4], c[4]; unsigned d[4]; float e[4]; } NatPoly;  
 typedef struct { float x, y; unsigned poly; } NatVert;
 typedef struct { float w, h, offx, offy, s, xmax, ymax, depthA, depthB, depthLo; unsigned hd, hdK; } NatCb;
 
-/* how the frame's polygons are kept, and the pictures between two frames */
-#include "tween.c"
+/* the frame's polygons, as they are drawn */
+#define NAT_MAXP 5000           /* (the list holds 81920 words, 19 a polygon at least) */
+#define NAT_MAXV 24576
+typedef struct {
+    NatPoly q[NAT_MAXP]; unsigned char mode[NAT_MAXP]; unsigned first[NAT_MAXP + 1];
+    float vx[NAT_MAXV], vy[NAT_MAXV];
+    int n; unsigned seq;
+    unsigned short pals[128 * 256];
+    float w, h, offx, offy, s, xmax, ymax;
+} NatFrameBuf;
 static const unsigned short* g_natPals;         /* the palettes of the frame being drawn */
-/* [Video] InternalScale (percent): drawn larger than the screen, then brought down to it.
-   [Video] FrameRate: 60 the game's own; 120, 240: up to that many pictures a second; 0: as many as possible */
-static int g_natScale = 100, g_natFps = 60;
+/* [Video] InternalScale (percent): drawn larger than the screen, then brought down to it */
+static int g_natScale = 100;
 static int g_natSharp;                          /* [Video] Sharpness (percent): 0 = the picture as drawn */
-static int g_natTw;                             /* the pictures are drawn by a thread of their own, between the game's frames */
-static CRITICAL_SECTION g_natCs; static volatile LONG g_natWant;
-static void NatLock(void) { if (!g_natTw) return; InterlockedIncrement(&g_natWant); EnterCriticalSection(&g_natCs); InterlockedDecrement(&g_natWant); }
-static void NatUnlock(void) { if (g_natTw) LeaveCriticalSection(&g_natCs); }
 
 static const char g_natHlsl[] =
 "struct Poly { float4 a; float4 b; float4 c; uint4 d; float4 e; };\n"
@@ -896,7 +899,6 @@ static void NatCornerAdjust(float* x, float* y) {
 /* Our own 60 frames a second. The emulator's limiter counts whole milliseconds and makes up
    for it with a skipped frame every 250 ms (a small regular hitch, with either renderer):
    it stays off, and this waits to the microsecond instead. */
-static LONGLONG g_paceT;                       /* when the last frame was let go */
 static void FramePace(int hzCap) {
     static LARGE_INTEGER fq, next;
     if (!fq.QuadPart) { QueryPerformanceFrequency(&fq); timeBeginPeriod(1); }
@@ -909,7 +911,6 @@ static void FramePace(int hzCap) {
         QueryPerformanceCounter(&now);
     }
     next.QuadPart += period;
-    g_paceT = next.QuadPart - period;                 /* (by the clock, not by when this thread woke up) */
 }
 static LARGE_INTEGER g_tPace0, g_tPace1, g_tPres1;          /* (frame log: where the time went) */
 static int NatScreenHz(void) {
@@ -1078,14 +1079,14 @@ static void NatDownscale(void) {
 }
 
 /* the list -> polygons and their corners (DSP units) */
-static void NatBuild(TwSlot* T) {
+static void NatBuild(NatFrameBuf* T) {
     unsigned n = *POLY_COUNT, i = 0; const unsigned* L = POLY_LIST; const float* F = (const float*)L;
     unsigned np = 0, nv = 0;
     float xmax = *PLANE_XMAX;
     if (n > POLY_CAP) n = 0;
     int exact = !(g_natKeys & 8);
     if (exact) NatCornersCollect(L, n);
-    while (i + 13 < n && np < TW_MAXP - 1) {
+    while (i + 13 < n && np < NAT_MAXP - 1) {
         unsigned j = i + 13, k = 0; float vx[64], vy[64];
         for (;;) {
             if (j >= n) { i = n; break; }
@@ -1095,7 +1096,7 @@ static void NatBuild(TwSlot* T) {
         }
         if (i >= n) break;
         if (exact && F[i] > 0 && (L[i + 10] & 0x7f) != 0x7f) for (unsigned c = 0; c < k; c++) NatCornerAdjust(&vx[c], &vy[c]);
-        if (k >= 3 && nv + k <= TW_MAXV) {
+        if (k >= 3 && nv + k <= NAT_MAXV) {
             NatPoly* q = &T->q[np];
             q->a[0] = F[i + 1]; q->a[1] = F[i + 2]; q->a[2] = F[i + 3]; q->a[3] = F[i + 4];
             q->b[0] = F[i + 5]; q->b[1] = F[i + 6]; q->b[2] = F[i + 7]; q->b[3] = F[i + 8];
@@ -1193,27 +1194,20 @@ static void NatBuild(TwSlot* T) {
                 }
             }
             T->first[np] = nv; T->mode[np] = (unsigned char)mode;
-            T->id[np] = 0; T->ob[np] = 0;
-            if (i < POLY_CAP && F[i] > 0) {       /* (its texture in the ROM must be the polygon's: the list may have been changed since) */
-                unsigned id = g_faceAt[i], m = id ? *(volatile unsigned*)(0x75ca560u + (id - 1) * 4u) & 7 : 0;
-                if (id >= 0x400000 && id < 0x800000 && m >= 3 && (*(volatile unsigned*)(0x75ca560u + (id + m) * 4u) & 0x1ffffff) == (L[i + 11] & 0x1ffffff)) {
-                    T->id[np] = id; T->ob[np] = g_faceObj[i];
-                }
-            }
             for (unsigned c = 0; c < k; c++) { T->vx[nv] = vx[c]; T->vy[nv] = vy[c]; nv++; }
             np++;
         }
         i = j;
     }
-    T->n = (int)np; T->ng = 0; T->first[np] = nv; T->no = (int)g_twObjN + 1;
-    memcpy(T->obj, g_twObj, sizeof(TwObj) * (unsigned)T->no); memset(g_faceAt, 0, (n < POLY_CAP ? n : POLY_CAP) * 4); g_twObjN = 0;
+    T->n = (int)np; T->first[np] = nv;
+    memset(g_faceAt, 0, (n < POLY_CAP ? n : POLY_CAP) * 4);
     memcpy(T->pals, TEX_PALS, sizeof T->pals);
     T->w = (float)*GAME_WIDTH; T->h = (float)*GAME_HEIGHT; T->offx = g_offX; T->offy = g_offY; T->s = *SCALE_X; T->xmax = xmax; T->ymax = *PLANE_YMAX;
     static unsigned seq; T->seq = ++seq;
 }
 
-/* a frame on the back buffer; t: how far between the frame before (0) and this one (1) */
-static int NatDraw(const TwSlot* T, double t) {
+/* a frame on the back buffer */
+static int NatDraw(const NatFrameBuf* T) {
     static unsigned upSeq;
     g_natPals = T->pals;
     if (upSeq != T->seq) {
@@ -1227,15 +1221,12 @@ static int NatDraw(const TwSlot* T, double t) {
     if (FAILED(ID3D11DeviceContext_Map(g_natCtx, (ID3D11Resource*)g_natPolys, 0, D3D11_MAP_WRITE_DISCARD, 0, &mp))) return 0;
     if (FAILED(ID3D11DeviceContext_Map(g_natCtx, (ID3D11Resource*)g_natVb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mv))) { ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)g_natPolys, 0); return 0; }
     NatPoly* P = (NatPoly*)mp.pData; NatVert* V = (NatVert*)mv.pData;
-    static struct { unsigned first, count; int mode; } runs[TW_MAXP];   /* mode: 0 depth, 1 no depth, 2 half opacity, 3 both (the HUD's red boxes) */
+    static struct { unsigned first, count; int mode; } runs[NAT_MAXP];   /* mode: 0 depth, 1 no depth, 2 half opacity, 3 both (the HUD's red boxes) */
     unsigned nv = 0, nr = 0; float K = g_natK, s = T->s * K, offx = T->offx * K, offy = T->offy * K, xmax = T->xmax, ymax = T->ymax;
-    int order = 0, ng = t < 1 ? T->ng : 0, firstSolid = 0;
-    while (firstSolid < T->n && T->q[firstSolid].c[1] < 0) firstSolid++;
-    for (order = 0; order < T->n + ng; order++) {            /* (the gone ones before the first solid one: after the sky, under the HUD) */
-        int p = order < firstSolid ? order : order < firstSolid + ng ? T->n + order - firstSolid : order - ng;
-        NatPoly q; float vx[64], vy[64]; unsigned k; int mode = T->mode[p];
-        k = (unsigned)TwAt(T, p, t, &q, vx, vy);
-        P[p] = q;
+    for (int p = 0; p < T->n; p++) {
+        unsigned k = T->first[p + 1] - T->first[p]; int mode = T->mode[p];
+        const float *vx = T->vx + T->first[p], *vy = T->vy + T->first[p];
+        P[p] = T->q[p];
         if (k < 3) continue;
         unsigned tris = (k - 2) * 3;
         if (nv + tris > NAT_MAXVERT) break;
@@ -1283,105 +1274,6 @@ static int NatDraw(const TwSlot* T, double t) {
     if (g_natMsTex) ID3D11DeviceContext_ResolveSubresource(g_natCtx, (ID3D11Resource*)(g_natInt ? g_natInt : g_natBack), 0, (ID3D11Resource*)g_natMsTex, 0, DXGI_FORMAT_R8G8B8A8_UNORM);
     if (g_natInt) NatDownscale();
     NatDrawOverlay(g_natW, g_natH);
-    return 1;
-}
-
-/* The pictures between the game's frames: a thread draws, as often as the screen (or the limit
-   asked for) takes them; the game's own thread makes 60 frames a second and hands them over. */
-static TwSlot* g_twSlot[5]; static int g_twCur = -1, g_twPrev = -1, g_twUse = -1; static CRITICAL_SECTION g_twCs;
-static volatile LONG g_twShown; static int g_twMargin = 4000;        /* microseconds */
-static DWORD WINAPI NatTwThread(LPVOID pv) {
-    (void)pv;
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    LARGE_INTEGER fq, now; QueryPerformanceFrequency(&fq); timeBeginPeriod(1);
-    LONGLONG next = 0, half = fq.QuadPart / 2, cnt0 = 0; int cnt = 0, same = 0; unsigned lastSeq = 0; double lastT = -1, errMax = 0, stMax = 0; LONGLONG lg = 0, lq = 0; int errN = 0;
-    HANDLE lf = NULL; { char p[MAX_PATH]; if (GetEnvironmentVariableA("RB_TWLOG", p, sizeof p)) lf = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); if (lf == INVALID_HANDLE_VALUE) lf = NULL; }
-    (void)half;
-    for (;;) {
-        int hz = NatScreenHz(), lim = g_natFps > 0 ? g_natFps : 500, interval = 0;
-        if (g_natVsync) {
-            int n = (int)((float)hz / lim + 0.5f); if (n < 1) n = 1; if (n > 4) n = 4;
-            interval = n; if (hz / n > lim * 21 / 20) interval = 1;      /* (a screen that is no multiple of it: our clock below) */
-        }
-        if (!g_natVsync || hz / interval > lim * 21 / 20) {
-            QueryPerformanceCounter(&now);
-            LONGLONG per = fq.QuadPart / lim;
-            if (!next || now.QuadPart - next > per * 3) next = now.QuadPart;
-            while (now.QuadPart < next) { if ((next - now.QuadPart) * 1000 / fq.QuadPart >= 2) Sleep(1); else Sleep(0); QueryPerformanceCounter(&now); }
-            next += per;
-        }
-        QueryPerformanceCounter(&now);
-        LONGLONG gt = now.QuadPart - fq.QuadPart * g_twMargin / 1000000;   /* a little behind: a frame that comes late does not stop the picture */
-        EnterCriticalSection(&g_twCs); int c = g_twCur; if (c >= 0 && g_twPrev >= 0 && gt < g_twSlot[c]->due) c = g_twPrev; g_twUse = c; LeaveCriticalSection(&g_twCs);
-        if (c < 0) { Sleep(1); continue; }
-        const TwSlot* T = g_twSlot[c];
-        double t = (double)(gt - T->due) / T->period; if (t < 0) t = 0; if (t > 1 || (g_sxFast & 2)) t = 1;
-        if (T->seq == lastSeq && lastT >= 1 && t >= 1) { Sleep(1); continue; }     /* nothing new to show */
-        while (g_natWant) Sleep(0);
-        EnterCriticalSection(&g_natCs);
-        if ((int)T->w == g_natW && (int)T->h == g_natH && !g_natFailed && NatDraw(T, t)) {
-            HRESULT hr = IDXGISwapChain_Present(g_natSc, interval, 0);
-            LeaveCriticalSection(&g_natCs);
-            if (hr != S_OK) Sleep(4);                         /* (hidden: not waiting for the screen) */
-        } else { LeaveCriticalSection(&g_natCs); Sleep(1); }
-        if (T->seq == lastSeq && t == lastT) same++;
-        {   /* how evenly the pictures follow the clock: the game time between two against the real time */
-            LONGLONG gp = T->due + (LONGLONG)(t * T->period); LARGE_INTEGER q; QueryPerformanceCounter(&q);
-            if (lg) { double e = (double)((gp - lg) - (q.QuadPart - lq)) * 1e6 / fq.QuadPart; if (e < 0) e = -e; if (e > errMax) errMax = e; if (e > 1500) errN++; double st = (double)(q.QuadPart - lq) * 1e6 / fq.QuadPart; if (st > stMax) stMax = st; }
-            lg = gp; lq = q.QuadPart;
-        }
-        lastSeq = T->seq; lastT = t; cnt++;
-        QueryPerformanceCounter(&now); if (!cnt0) { cnt0 = now.QuadPart; cnt = 0; }
-        if (lf && now.QuadPart - cnt0 >= fq.QuadPart) { char m[320]; DWORD w; int l = wsprintfA(m, "%u pictures %d the same %d hz %d interval %d solid %d paired %d cut %d gone %d | off the clock: max %d us, %d over 1.5 ms, longest gap %d us\r\n", GetTickCount(), (int)(cnt * fq.QuadPart / (now.QuadPart - cnt0)), same, hz, interval, T->nsolid, T->nmatched, T->cut, T->ng, (int)errMax, errN, (int)stMax); errMax = stMax = 0; errN = 0; WriteFile(lf, m, l, &w, NULL); cnt0 = now.QuadPart; cnt = same = 0; }
-        InterlockedIncrement(&g_twShown);
-    }
-}
-/* test (RB_TWSHOT=<dir>,<first frame>,<last>,<step>): the frame before, this one at 0, half way and 1 */
-static void NatTwShot(const TwSlot* a, const TwSlot* b) {
-    static int on = -1, fr, f0, f1, st; static char dir[MAX_PATH];
-    if (on < 0) { on = 0; if (GetEnvironmentVariableA("RB_TWSHOT", dir, sizeof dir)) { char* c = strchr(dir, ','); if (c) { *c = 0; f0 = atoi(c + 1); c = strchr(c + 1, ','); f1 = c ? atoi(c + 1) : f0; c = c ? strchr(c + 1, ',') : NULL; st = c ? atoi(c + 1) : 1; on = 1; } } }
-    {   /* test (RB_MIDLOG=<file>): polygons that are big only half way */
-        static int lo = -1; static HANDLE lf; if (lo < 0) { char p[MAX_PATH]; lo = 0; if (GetEnvironmentVariableA("RB_MIDLOG", p, sizeof p)) { lf = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL); lo = 1; } }
-        if (lo && fr >= 400 && fr < 640) for (int p = 0; p < b->n + b->ng; p++) {
-            double ar[3]; float x[64], y[64]; NatPoly q;
-            if (b->q[p].c[1] < 0) continue;
-            for (int e = 0; e < 3; e++) {
-                int k = TwAt(b, p, e == 0 ? 0.001 : e == 1 ? 0.5 : 0.999, &q, x, y); double s = 0;
-                #define MC(v, m) ((v) < -m ? -m : (v) > m ? m : (v))
-                for (int c = 0; c < k; c++) { int d = (c + 1) % k; s += MC(x[c], 768) * MC(y[d], 216) - MC(x[d], 768) * MC(y[c], 216); }
-                ar[e] = fabs(s) / 2;
-            }
-            if (ar[1] > 5000 && ar[1] > 1.5 * ar[0]) { char l[600]; DWORD w; int k0 = b->first[p], k = b->first[p + 1] - k0;
-                int o = sprintf(l, "f%d p %d of %d id %x ob %d match %d turn %d cl %d z0 %.0f area %.0f %.0f %.0f tex %x pal %d", fr + 1, p, b->n, b->id[p], b->ob[p], b->match[p], b->turn[p], b->cl[p], b->q[p].c[1], ar[0], ar[1], ar[2], b->q[p].d[0], b->q[p].d[1]);
-                for (int c = 0; c < k && c < 5; c++) o += sprintf(l + o, " (%.0f,%.0f za %.0f zb %.0f)", b->vx[k0 + c], b->vy[k0 + c], b->az[k0 + c], b->bz[k0 + c]);
-                o += sprintf(l + o, "%c%c", 13, 10); WriteFile(lf, l, o, &w, NULL); }
-        }
-    }
-    fr++; if (!on || fr < f0 || fr > f1 || (fr - f0) % st) return;
-    NatLock();
-    for (int q = 0; q < 4; q++) {
-        NatDraw(q ? b : a, q == 1 ? 0 : q == 2 ? 0.5 : 1);
-        D3D11_TEXTURE2D_DESC td = { (UINT)g_natW, (UINT)g_natH, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, { 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
-        ID3D11Texture2D* t = NULL; D3D11_MAPPED_SUBRESOURCE m;
-        if (FAILED(ID3D11Device_CreateTexture2D(g_natDev, &td, NULL, &t))) break;
-        ID3D11DeviceContext_CopyResource(g_natCtx, (ID3D11Resource*)t, (ID3D11Resource*)g_natBack);
-        if (SUCCEEDED(ID3D11DeviceContext_Map(g_natCtx, (ID3D11Resource*)t, 0, D3D11_MAP_READ, 0, &m))) {
-            char p[MAX_PATH + 32]; wsprintfA(p, "%s/t_%05d_%d_%dx%d.rgba", dir, fr, q, g_natW, g_natH); DWORD w;
-            HANDLE f = CreateFileA(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-            for (int y = 0; y < g_natH; y++) WriteFile(f, (char*)m.pData + y * m.RowPitch, g_natW * 4, &w, NULL);
-            CloseHandle(f); ID3D11DeviceContext_Unmap(g_natCtx, (ID3D11Resource*)t, 0);
-        }
-        ID3D11Texture2D_Release(t);
-    }
-    NatUnlock();
-}
-static int NatTwStart(void) {
-    for (int i = 0; i < 5; i++) if (!(g_twSlot[i] = (TwSlot*)VirtualAlloc(NULL, sizeof(TwSlot), MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE))) return 0;
-    InitializeCriticalSection(&g_twCs); InitializeCriticalSection(&g_natCs);
-    g_natTw = 1;
-    HANDLE h = CreateThread(NULL, 0, NatTwThread, NULL, 0, NULL);
-    if (!h) { g_natTw = 0; return 0; }
-    CloseHandle(h); NatLog("pictures between the frames: on");
     return 1;
 }
 
@@ -1433,7 +1325,7 @@ static int NatFrame(void) {
         RECT r; GetClientRect(parent, &r);
         static RECT last;
         if (memcmp(&r, &last, sizeof r)) { MoveWindow(g_natWnd, 0, 0, r.right, r.bottom, FALSE); last = r; }
-        if (w != g_natW || h != g_natH) { NatLock(); g_natW = w; g_natH = h; int ok = NatTargets(); NatUnlock(); if (!ok) { g_natFailed = 1; return 0; } }
+        if (w != g_natW || h != g_natH) { g_natW = w; g_natH = h; if (!NatTargets()) { g_natFailed = 1; return 0; } }
     }
     if (!g_natAtlasUp) {                      /* the texture memory: the texture ROM, there from the start */
         D3D11_BOX all = { 0, 0, 0, 4096, 8192, 1 };
@@ -1442,26 +1334,10 @@ static int NatFrame(void) {
         g_natAtlasUp = 1;
         NatHdInit();
     }
-    if (g_natFps != 60 && !g_natTw) {        /* more pictures than the game's: not if the screen cannot show them */
-        static int tried; if (!tried) { tried = 1; if (!g_natVsync || NatScreenHz() > 65) NatTwStart(); }
-    }
-    if (g_natTw) {
-        int b = 0;
-        EnterCriticalSection(&g_twCs); while (b == g_twCur || b == g_twPrev || b == g_twUse) b++; LeaveCriticalSection(&g_twCs);
-        TwSlot* T = g_twSlot[b];
-        NatBuild(T);
-        if (g_twCur >= 0) { TwPair(g_twSlot[g_twCur], T); TwGone(g_twSlot[g_twCur], T); NatTwShot(g_twSlot[g_twCur], T); } else { TwPrep(T); memset(T->tw, 0, sizeof T->tw); memcpy(T->G, kTwId, sizeof T->G); T->cut = 1; T->ng = 0; }
-        *EMU_NO_FRAME_LIMIT = 1;
-        QueryPerformanceCounter(&g_tPace0);
-        if (!(g_sxFast & 2)) FramePace(60); else { LARGE_INTEGER q; QueryPerformanceCounter(&q); g_paceT = q.QuadPart; }
-        QueryPerformanceCounter(&g_tPace1); g_tPres1 = g_tPace1;
-        LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
-        T->due = g_paceT; T->period = fq.QuadPart / 60;
-        EnterCriticalSection(&g_twCs); g_twPrev = g_twCur; g_twCur = b; LeaveCriticalSection(&g_twCs);
-    } else {
-        static TwSlot T;
+    {
+        static NatFrameBuf T;
         NatBuild(&T);
-        if (!NatDraw(&T, 1)) return 0;
+        if (!NatDraw(&T)) return 0;
         NatPresentPaced();
     }
     *POLY_COUNT = 0;                          /* as the emulator's renderer does: the DSP starts a new list */

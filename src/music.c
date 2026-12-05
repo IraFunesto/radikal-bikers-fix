@@ -771,6 +771,24 @@ static DWORD WINAPI MusThread(LPVOID unused) {
     timeBeginPeriod(1);
     for (;;) {
         Sleep(5);
+        /* the game's pause (P toggles 0x48F000, then the game waits in its window procedure):
+           the music stops where it is at once and goes on from there, as with the save-state menu */
+        {
+            static int held;
+            int gp = *(volatile int*)0x48F000 != 0;
+            if (gp != held && g_musBuf) {
+                EnterCriticalSection(&g_musLock);
+                held = gp;
+                if (gp) ((long (__stdcall*)(void*))(*(void***)g_musBuf)[18])(g_musBuf);
+                else {
+                    g_musGameAudioTick = GetTickCount();
+                    ((long (__stdcall*)(void*, DWORD, DWORD, DWORD))(*(void***)g_musBuf)[12])(g_musBuf, 0, 0, 1 /* looping */);
+                }
+                LeaveCriticalSection(&g_musLock);
+                MusLog(gp ? "game paused: music held" : "game resumed", 0, 0);
+            }
+            if (held) continue;
+        }
         DWORD play, wcur;
         if (!MusCursors(&play, &wcur)) continue;
         EnterCriticalSection(&g_musLock);

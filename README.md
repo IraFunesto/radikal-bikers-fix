@@ -18,10 +18,10 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - Qualsiasi risoluzione e rapporto d'aspetto (16:9, 21:9, 32:9…) senza stiramenti: l'immagine viene allargata, non deformata.
 - Rapporto d'aspetto a scelta con bande nere (per esempio 21:9 su uno schermo 1920×1080).
 - Schermo intero, finestra o finestra senza bordi, sul monitor che scegli.
+- Impostazioni per monitor: frequenza, risoluzione e formato vengono ricordati per ogni modello di monitor. Collegando un altro monitor tornano quelli scelti per lui; per uno mai usato, la sua risoluzione e la sua frequenza più alta.
 - Renderer nativo Direct3D 11 (predefinito): disegna il gioco al posto dell'emulatore, con le texture HD sulla scheda video e senza cali.
 - Antialiasing 2×, 4× o 8×, frequenza dello schermo a scelta e VSync dal launcher.
 - **Risoluzione interna** fino a 4× quella dello schermo e **nitidezza** regolabile dal 10 al 100%.
-- **120, 240 fps o senza limite**: il gioco resta a 60, e i fotogrammi in mezzo vengono calcolati muovendo i poligoni.
 - 60 fps costanti: il limitatore dell'emulatore saltava un fotogramma ogni 250 ms ed è sostituito da uno preciso; su schermi a 60, 120 o 240 Hz con VSync il ritmo lo dà lo schermo stesso.
 - Correzioni di immagine: niente righe sui volti dei personaggi, niente giunture tra le texture, le schermate di presentazione (titolo, power-up) mostrate una volta sola al centro, niente pareti o strada che spariscono ai lati, esplosioni senza macchie bianche, la X del logo intera anche in formato largo.
 - HUD regolabile: dimensione dal 50 al 150% e posizione del punteggio e del contagiri (originale, angoli dello schermo in alto o in basso, in basso). I punteggi finali si possono mettere ai lati dello schermo o al centro.
@@ -51,13 +51,14 @@ Correzioni e miglioramenti per la versione PC di **Radikal Bikers** (Gaelco, 199
 - Audio continuo: niente interruzioni quando il gioco ha piccoli rallentamenti.
 - Musica esterna: la musica viene suonata dal DLL da file WAV invece che dal processore sonoro emulato, senza scatti tra un pezzo e l'altro. Ogni colonna sonora può essere un unico file e può essere sostituita con una registrazione migliore.
 - Volume della musica regolabile dal launcher.
+- Con la pausa del gioco (P) la musica si ferma subito e riprende dallo stesso punto.
 - Texture in alta risoluzione: il DLL estrae le texture del gioco (senza bisogno di giocare) e usa al loro posto quelle rifatte o ingrandite che metti in una cartella.
 
 ### Requisiti
 
 - La versione PC di Radikal Bikers (`radikalb.exe`). **I file del gioco non sono inclusi.**
 - Windows 10 o 11.
-- Consigliato: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) versione 2.87.6 o successiva. Le versioni più vecchie si bloccano con alcuni programmi di registrazione video (per esempio Action!).
+- Consigliato: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) versione 2.87.6 o successiva. Le versioni più vecchie si bloccano con alcuni programmi di registrazione video (per esempio Action!). Senza il `D3D8.dll` di dgVoodoo nella cartella del gioco, OBS con "Cattura gioco" fa chiudere il gioco quando parte la registrazione: in quel caso usa "Cattura finestra".
 
 ### Installazione
 
@@ -152,7 +153,6 @@ La [mod Zero Comico](https://gamebanana.com/mods/750504) (`zero_comico.zip`) si 
 | `[Video]` | `VSync=1` | 1 = sincronizzato con lo schermo (60 fps costanti) |
 | `[Video]` | `RefreshRate=0` | frequenza dello schermo in Hz durante il gioco (0 = quella di Windows) |
 | `[Video]` | `InternalScale=100` | risoluzione interna in percento dello schermo (100-400) |
-| `[Video]` | `FrameRate=60` | 60, 120 o 240 fps; 0 = senza limite |
 | `[Video]` | `Sharpness=0` | nitidezza in percento (0-100, 0 = spenta) |
 | `[Video]` | `HudResults=0` | punteggi finali: 0 ai lati dello schermo, 1 al centro |
 | `[Video]` | `HudScale=100` | dimensione dell'HUD in percento (50-150) |
@@ -185,7 +185,7 @@ Serve [MinGW-w64](https://www.mingw-w64.org/) a 32 bit (`i686-w64-mingw32-gcc` n
 build.bat
 ```
 
-`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `tween.c`, `gyro.c`, `savestate.c`, `ssmenu.c`, `ps1mod.c`), quindi si compila un solo file.
+`src/dsound_proxy.c` include gli altri file (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `gyro.c`, `savestate.c`, `ssmenu.c`, `ps1mod.c`), quindi si compila un solo file.
 
 ### Come funziona, in breve
 
@@ -195,7 +195,6 @@ build.bat
 - `music.c`: lettore musicale esterno. Intercetta i comandi musicali che il 68020 manda al processore sonoro, lascia al processore sonoro gli effetti e suona la musica da file con un proprio buffer DirectSound.
 - `textures.c`: estrazione delle texture e caricamento delle immagini ingrandite.
 - `native.c`: renderer Direct3D 11. Legge la lista dei poligoni preparata dal DSP emulato e la disegna con la stessa prospettiva dell'hardware Gaelco, la memoria texture e le tavolozze del gioco, e le immagini ingrandite.
-- `tween.c`: i fotogrammi tra un fotogramma del gioco e l'altro: riconosce gli stessi oggetti e poligoni e li sposta.
 - `gyro.c`: giroscopio dei joypad PlayStation.
 - `ps1mod.c`: mod dei modelli PS1. I modelli 3D del gioco stanno nella ROM del DSP (un oggetto, le sue parti, facce con texture proiettate); i modelli convertiti vengono scritti in una zona di memoria del DSP che il gioco non usa, con zone fisse per ogni personaggio e scooter, e le loro texture, con tavolozze proprie, in righe aggiunte alla copia sulla scheda video.
 - `savestate.c`, `ssmenu.c`: salvataggi. L'emulatore tiene tutta la scheda arcade nella sezione `.data` dell'eseguibile: uno stato ne è la copia, presa tra due fotogrammi; al caricamento restano intatti i pochi valori che appartengono all'avvio in corso (puntatori, dispositivi, timer). Il menu è disegnato dal renderer nativo.
@@ -203,6 +202,8 @@ build.bat
 ### Avvertenze
 
 Progetto amatoriale, non ufficiale e non collegato a Gaelco. Non contiene file del gioco, ROM o musica. Usalo solo con una copia del gioco che possiedi.
+
+Se il gioco si chiude per un errore dentro Windows, il DLL scrive in `radikalb_crash.log` (nella cartella del gioco) dove è successo e quali programmi c'entravano: è utile allegarlo a una segnalazione.
 
 
 ---
@@ -221,10 +222,10 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - Any resolution and aspect ratio (16:9, 21:9, 32:9…) without stretching: the picture is widened, not distorted.
 - Optional aspect ratio with black bars (for example 21:9 on a 1920×1080 screen).
 - Fullscreen, windowed or borderless window, on the monitor you choose.
+- Per-monitor settings: refresh rate, resolution and aspect are remembered for each monitor model. Plugging in another monitor brings back the ones chosen for it; for one never used, its own resolution and highest refresh rate.
 - Native Direct3D 11 renderer (default): it draws the game instead of the emulator, with the HD textures on the GPU and no frame drops.
 - 2×, 4× or 8× antialiasing, refresh rate and VSync from the launcher.
 - **Internal resolution** up to 4× the screen's and adjustable **sharpness**, 10 to 100%.
-- **120, 240 fps or unlimited**: the game stays at 60 and the pictures in between are made by moving the polygons.
 - Steady 60 fps: the emulator's limiter skipped a frame every 250 ms and is replaced by an exact one; on 60, 120 or 240 Hz screens with VSync the screen itself sets the pace.
 - Picture fixes: no lines across the characters' faces, no seams between textures, the attract screens (title, power-ups) shown once in the middle, no walls or road vanishing at the sides, explosions without white patches, the logo's X whole in wide formats too.
 - Adjustable HUD: size from 50 to 150% and position of the score panel and the rev counter (original, top or bottom screen corners, bottom). The final scores can go at the sides of the screen or in the middle.
@@ -254,13 +255,14 @@ Everything is in a single file, `DSOUND.dll`, that you copy into the game folder
 - Continuous audio: no dropouts when the game hitches briefly.
 - External music: the DLL plays the music from WAV files instead of the emulated sound CPU, with no stutter between pieces. Each soundtrack can be a single file and can be replaced with a better recording.
 - Music volume adjustable from the launcher.
+- With the game's pause (P) the music stops at once and resumes from the same point.
 - High-resolution textures: the DLL extracts the game's textures (no need to play) and uses remade or enlarged ones you put in a folder instead.
 
 ### Requirements
 
 - The PC version of Radikal Bikers (`radikalb.exe`). **Game files are not included.**
 - Windows 10 or 11.
-- Recommended: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) version 2.87.6 or later. Older versions crash with some video recording tools (for example Action!).
+- Recommended: [dgVoodoo 2](https://dege.freeweb.hu/dgVoodoo2/) version 2.87.6 or later. Older versions crash with some video recording tools (for example Action!). Without dgVoodoo's `D3D8.dll` in the game folder, OBS with "Game Capture" makes the game close when recording starts: use "Window Capture" then.
 
 ### Installation
 
@@ -355,7 +357,6 @@ The [Zero Comico mod](https://gamebanana.com/mods/750504) (`zero_comico.zip`) is
 | `[Video]` | `VSync=1` | 1 = synced to the screen (steady 60 fps) |
 | `[Video]` | `RefreshRate=0` | screen refresh rate in Hz while playing (0 = the Windows one) |
 | `[Video]` | `InternalScale=100` | internal resolution in percent of the screen (100-400) |
-| `[Video]` | `FrameRate=60` | 60, 120 or 240 fps; 0 = unlimited |
 | `[Video]` | `Sharpness=0` | sharpness in percent (0-100, 0 = off) |
 | `[Video]` | `HudResults=0` | final scores: 0 at the sides of the screen, 1 in the middle |
 | `[Video]` | `HudScale=100` | HUD size in percent (50-150) |
@@ -388,7 +389,7 @@ You need 32-bit [MinGW-w64](https://www.mingw-w64.org/) (`i686-w64-mingw32-gcc` 
 build.bat
 ```
 
-`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `tween.c`, `gyro.c`, `savestate.c`, `ssmenu.c`, `ps1mod.c`), so only one file is compiled.
+`src/dsound_proxy.c` includes the other files (`input_launcher.c`, `link.c`, `music.c`, `textures.c`, `native.c`, `gyro.c`, `savestate.c`, `ssmenu.c`, `ps1mod.c`), so only one file is compiled.
 
 ### How it works, in short
 
@@ -398,7 +399,6 @@ build.bat
 - `music.c`: external music player. It intercepts the music commands the 68020 sends to the sound CPU, leaves the sound effects to the sound CPU, and plays the music from files with its own DirectSound buffer.
 - `textures.c`: texture extraction and loading of the enlarged pictures.
 - `native.c`: Direct3D 11 renderer. It reads the polygon list prepared by the emulated DSP and draws it with the same perspective as the Gaelco hardware, the game's texture memory and palettes, and the enlarged pictures.
-- `tween.c`: the pictures between the game's frames: it recognises the same objects and polygons and moves them.
 - `gyro.c`: the PlayStation gamepads' gyroscope.
 - `ps1mod.c`: the PS1 models mod. The game's 3D models are in the DSP ROM (an object, its parts, faces with projected textures); the converted models are written to DSP memory the game does not use, with fixed rooms per character and scooter, and their textures, with palettes of their own, to rows added to the graphics card's copy.
 - `savestate.c`, `ssmenu.c`: save states. The emulator keeps the whole arcade board in the executable's `.data` section: a state is a copy of it, taken between two frames; on load the few values that belong to the current run (pointers, devices, timers) are left untouched. The menu is drawn by the native renderer.
@@ -406,4 +406,6 @@ build.bat
 ### Disclaimer
 
 Hobby project, unofficial and not affiliated with Gaelco. It contains no game files, ROMs or music. Use it only with a copy of the game you own.
+
+If the game closes because of an error inside Windows, the DLL writes to `radikalb_crash.log` (in the game folder) where it happened and which programs were involved: attach it to a report.
 

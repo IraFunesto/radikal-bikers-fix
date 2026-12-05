@@ -461,6 +461,7 @@ static int PadDown(int code) {
     return code < 32 && (g_pad.mask & (1u << code));
 }
 
+static int ScriptKey(int vk);
 static void PostGameKey(int vk) {
     HWND h = *G_HWND;
     if (!h || !IsWindow(h)) return;
@@ -488,6 +489,7 @@ static DWORD WINAPI PadThread(LPVOID unused) {
         int pauseNow = PadDown(g_cfg.pad[A_PAUSE]);
         if (g_cfg.key[A_PAUSE] && g_cfg.key[A_PAUSE] != 'P')
             pauseNow |= GameHasFocus() && (GetAsyncKeyState(g_cfg.key[A_PAUSE]) & 0x8000);
+        pauseNow |= ScriptKey('P');                  /* (test: RB_INPUTSCRIPT) */
         if (pauseNow && !pauseWas) PostGameKey('P');
         pauseWas = pauseNow;
         /* the save-state menu */
@@ -757,13 +759,13 @@ static void PadName(int c, wchar_t* out, int n) {
 /* ---------------------------------------------------------------- launcher */
 enum { ID_RES = 100, ID_FULL, ID_WIN, ID_STEER, ID_DZ, ID_PADNAME, ID_PLAY, ID_QUIT, ID_DEFAULTS, ID_HINT,
        ID_LKID, ID_LKMODE, ID_LKPEER, ID_LKPORT, ID_LKINFO, ID_BORD, ID_ASPECT, ID_MON, ID_VINFO, ID_PADDEV, ID_MUSVOL, ID_LANG, ID_EXTRACT,
-       ID_TEXEXTRACT, ID_NATIVE, ID_AA, ID_HZ, ID_VSYNC, ID_HUD, ID_HUDSCORE, ID_HUDREV, ID_HUDRES, ID_FREEPLAY, ID_INTRES, ID_FPS, ID_SHARP, ID_KEY0 = 200, ID_PAD0 = 300 };
+       ID_TEXEXTRACT, ID_NATIVE, ID_AA, ID_HZ, ID_VSYNC, ID_HUD, ID_HUDSCORE, ID_HUDREV, ID_HUDRES, ID_FREEPLAY, ID_INTRES, ID_SHARP, ID_KEY0 = 200, ID_PAD0 = 300 };
 
 static struct {
     HWND dzLbl; int dzGyro; LONG axBase[6];
     HWND wnd, res, full, win, steer, dz, padname, hint, keyBtn[NACT], padBtn[NACT];
     HWND lkId, lkMode, lkPeer, lkPort, lkInfo, lkPeerLbl, lkPortLbl;
-    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native, aa, hz, vsync, hud, hudScore, hudRev, hudRes, freePlay, intRes, fps, sharp;
+    HWND bord, aspect, mon, vinfo, padDev, musVol, lang, native, aa, hz, vsync, hud, hudScore, hudRev, hudRes, freePlay, intRes, sharp;
     int hzList[24], nhz;
     int nmon; RECT monRc[8]; char monName[8][40];
     HFONT font, bold;
@@ -927,6 +929,82 @@ static RECT CfgMonitorRect(void) {
     return L.monRc[LMonIndex(g_cfg.monitor)];
 }
 
+/* Settings that belong to the screen (refresh, size, aspect) are kept per monitor model,
+   in a [Monitor <model>] section: plugging in another monitor brings back what was chosen
+   for it, or, for one never used, its own size and its highest refresh. */
+static int MonModel(const char* dev, char* out, int n) {      /* "GSM5B7F" from MONITOR\GSM5B7F\{...}\0001 */
+    DISPLAY_DEVICEA dd; memset(&dd, 0, sizeof dd); dd.cb = sizeof dd; out[0] = 0;
+    char d[40]; lstrcpynA(d, dev, sizeof d);
+    if (!d[0]) { MONITORINFOEXA mi; mi.cbSize = sizeof mi; POINT o = { 0, 0 };
+                 if (!GetMonitorInfoA(MonitorFromPoint(o, MONITOR_DEFAULTTOPRIMARY), (MONITORINFO*)&mi)) return 0; lstrcpynA(d, mi.szDevice, sizeof d); }
+    if (!EnumDisplayDevicesA(d, 0, &dd, 0)) return 0;
+    char* p = strchr(dd.DeviceID, '\\'); char* q = p ? strchr(p + 1, '\\') : NULL;
+    if (p && q && q - p - 1 > 0 && q - p - 1 < n) { memcpy(out, p + 1, q - p - 1); out[q - p - 1] = 0; }
+    else lstrcpynA(out, dd.DeviceString, n);
+    return out[0] != 0;
+}
+static int MonBestHz(const char* dev, int want) {             /* want if the monitor has it at its current size, else its highest */
+    wchar_t w[40]; MultiByteToWideChar(CP_ACP, 0, dev, -1, w, 40);
+    DEVMODEW cur; memset(&cur, 0, sizeof cur); cur.dmSize = sizeof cur;
+    if (!EnumDisplaySettingsW(w[0] ? w : NULL, ENUM_CURRENT_SETTINGS, &cur)) return want;
+    DEVMODEW dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm; int best = 0;
+    for (DWORD i = 0; EnumDisplaySettingsW(w[0] ? w : NULL, i, &dm); i++) {
+        if (dm.dmPelsWidth != cur.dmPelsWidth || dm.dmPelsHeight != cur.dmPelsHeight || dm.dmDisplayFrequency < 50) continue;
+        if ((int)dm.dmDisplayFrequency == want) return want;
+        if ((int)dm.dmDisplayFrequency > best) best = (int)dm.dmDisplayFrequency;
+    }
+    return best;
+}
+static void MonSection(char* sec, const char* model) { wsprintfA(sec, "Monitor%s %s", g_profile == 2 ? "2" : "", model); }
+static const char* MonDev(int i) { if (!L.nmon) LBuildMonitors(); return i >= 0 && i < L.nmon ? L.monName[i] : ""; }
+/* at start: the monitor the game goes on is not the one the settings were made on */
+static void MonFollow(void) {
+    char v[16], model[64], saved[64], sec[96]; const char* dev = MonDev(LMonIndex(g_cfg.monitor));
+    wsprintfA(v, "Video%s", g_profile == 2 ? "2" : "");
+    if (MonModel(dev, model, sizeof model)) {
+        GetPrivateProfileStringA(v, "MonitorModel", "", saved, sizeof saved, g_ini);
+        if (lstrcmpiA(saved, model)) {
+            MonSection(sec, model);
+            if (GetPrivateProfileIntA(sec, "Width", 0, g_ini) > 0) {          /* used before: what was chosen for it */
+                g_cfg.width = GetPrivateProfileIntA(sec, "Width", g_cfg.width, g_ini);
+                g_cfg.height = GetPrivateProfileIntA(sec, "Height", g_cfg.height, g_ini);
+                g_cfg.aspect = GetPrivateProfileIntA(sec, "Aspect", 0, g_ini);
+                if (g_cfg.aspect < 0 || g_cfg.aspect >= NASPECT) g_cfg.aspect = 0;
+                g_natHz = GetPrivateProfileIntA(sec, "RefreshRate", 0, g_ini);
+            } else if (saved[0]) {                                              /* a new one: its own size, its best refresh */
+                RECT m = CfgMonitorRect(); g_cfg.width = m.right - m.left; g_cfg.height = m.bottom - m.top;
+                g_cfg.aspect = 0; g_natHz = MonBestHz(dev, 0);
+            }
+            WritePrivateProfileStringA(v, "MonitorModel", model, g_ini);
+        }
+    }
+    if (g_natHz > 0) g_natHz = MonBestHz(dev, g_natHz);                       /* (a refresh this monitor does not have: its best) */
+}
+static void MonSave(void) {
+    char v[16], model[64], sec[96]; const char* dev = MonDev(LMonIndex(g_cfg.monitor));
+    if (!MonModel(dev, model, sizeof model)) return;
+    wsprintfA(v, "Video%s", g_profile == 2 ? "2" : ""); MonSection(sec, model);
+    WritePrivateProfileStringA(v, "MonitorModel", model, g_ini);
+    char b[16];
+    wsprintfA(b, "%d", g_cfg.width); WritePrivateProfileStringA(sec, "Width", b, g_ini);
+    wsprintfA(b, "%d", g_cfg.height); WritePrivateProfileStringA(sec, "Height", b, g_ini);
+    wsprintfA(b, "%d", g_cfg.aspect); WritePrivateProfileStringA(sec, "Aspect", b, g_ini);
+    wsprintfA(b, "%d", g_natHz); WritePrivateProfileStringA(sec, "RefreshRate", b, g_ini);
+    if (g_profile != 2) WritePrivateProfileStringA("Video", "RefreshRate", b, g_ini);
+}
+/* launcher: another monitor picked in the list */
+static void LMonPicked(void) {
+    int mi = (int)SendMessageW(L.mon, CB_GETCURSEL, 0, 0); const char* dev = MonDev(mi);
+    char model[64], sec[96];
+    if (MonModel(dev, model, sizeof model) && (MonSection(sec, model), GetPrivateProfileIntA(sec, "Width", 0, g_ini) > 0)) {
+        int w = GetPrivateProfileIntA(sec, "Width", 0, g_ini), h = GetPrivateProfileIntA(sec, "Height", 0, g_ini), a = GetPrivateProfileIntA(sec, "Aspect", 0, g_ini);
+        for (int i = 0; i < L.nres; i++) if (L.resW[i] == w && L.resH[i] == h) SendMessageW(L.res, CB_SETCURSEL, i, 0);
+        if (a >= 0 && a < NASPECT) SendMessageW(L.aspect, CB_SETCURSEL, a, 0);
+        int hz = GetPrivateProfileIntA(sec, "RefreshRate", 0, g_ini); g_natHz = hz > 0 ? MonBestHz(dev, hz) : 0;
+    } else g_natHz = MonBestHz(dev, 0);
+    LFillRefresh();
+}
+
 static void LFillPadDevices(void) {
     wchar_t s[128];
     int sel = 0, n = 0;
@@ -1042,9 +1120,9 @@ static void LUpdateProfile(void) {
     int want = on && local ? LinkClaimLocal() : 0;
     if (!want) LinkReleaseLocal();
     if (want == g_profile) return;
-    LReadControls(); CfgSaveProfile();
+    LReadControls(); CfgSaveProfile(); MonSave();
     g_profile = want;
-    CfgLoadProfile();
+    CfgLoadProfile(); MonFollow();
     LFillControls();
     LSetTitle();
 }
@@ -1077,7 +1155,6 @@ static void LFillControls(void) {
     SendMessageW(L.hudRes, CB_SETCURSEL, g_hudResults, 0);
     SendMessageW(L.intRes, CB_SETCURSEL, g_natScale >= 400 ? 4 : g_natScale >= 300 ? 3 : g_natScale >= 200 ? 2 : g_natScale >= 150 ? 1 : 0, 0);
     SendMessageW(L.sharp, CB_SETCURSEL, (g_natSharp + 5) / 10, 0);
-    SendMessageW(L.fps, CB_SETCURSEL, g_natFps == 0 ? 3 : g_natFps >= 240 ? 2 : g_natFps >= 120 ? 1 : 0, 0);
     SendMessageW(L.freePlay, BM_SETCHECK, g_freePlay ? BST_CHECKED : BST_UNCHECKED, 0);
     LFillRefresh();
     SendMessageW(L.aspect, CB_SETCURSEL, g_cfg.aspect, 0);
@@ -1127,10 +1204,10 @@ static void LReadControls(void) {
       PutInt("Video", "HudScorePos", g_hudScorePos); PutInt("Video", "HudRevPos", g_hudRevPos); }
     g_freePlay = SendMessageW(L.freePlay, BM_GETCHECK, 0, 0) == BST_CHECKED;
     g_hudResults = SendMessageW(L.hudRes, CB_GETCURSEL, 0, 0) == 1; PutInt("Video", "HudResults", g_hudResults);
-    { static const int ks[5] = { 100, 150, 200, 300, 400 }, kf[4] = { 60, 120, 240, 0 };
-      int i2 = (int)SendMessageW(L.intRes, CB_GETCURSEL, 0, 0), f2 = (int)SendMessageW(L.fps, CB_GETCURSEL, 0, 0);
-      g_natScale = ks[i2 > 0 && i2 < 5 ? i2 : 0]; g_natFps = kf[f2 > 0 && f2 < 4 ? f2 : 0];
-      PutInt("Video", "InternalScale", g_natScale); PutInt("Video", "FrameRate", g_natFps);
+    { static const int ks[5] = { 100, 150, 200, 300, 400 };
+      int i2 = (int)SendMessageW(L.intRes, CB_GETCURSEL, 0, 0);
+      g_natScale = ks[i2 > 0 && i2 < 5 ? i2 : 0];
+      PutInt("Video", "InternalScale", g_natScale);
       int s2 = (int)SendMessageW(L.sharp, CB_GETCURSEL, 0, 0); if (s2 >= 0) g_natSharp = s2 * 10; PutInt("Video", "Sharpness", g_natSharp); }
     WritePrivateProfileStringA("Video", "Renderer", g_natOn ? "native" : "original", g_ini);
     int a = (int)SendMessageW(L.aspect, CB_GETCURSEL, 0, 0); g_cfg.aspect = a >= 0 && a < NASPECT ? a : 0;
@@ -1263,7 +1340,7 @@ static LRESULT CALLBACK LProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         if ((id == ID_LKID || id == ID_LKMODE) && HIWORD(w) == CBN_SELCHANGE) { LUpdateProfile(); LLinkEnable(); LVideoInfo(); return 0; }
         if ((id == ID_FULL || id == ID_WIN || id == ID_BORD) && HIWORD(w) == BN_CLICKED) { LVideoInfo(); return 0; }
-        if (id == ID_MON && HIWORD(w) == CBN_SELCHANGE) LFillRefresh();
+        if (id == ID_MON && HIWORD(w) == CBN_SELCHANGE) LMonPicked();
         if ((id == ID_RES || id == ID_ASPECT || id == ID_MON) && HIWORD(w) == CBN_SELCHANGE) { LVideoInfo(); return 0; }
         if (id == ID_STEER && HIWORD(w) == CBN_SELCHANGE) { LReadSteer(); LFillDz(); if (!L.capture) LEndCapture(); return 0; }
         if (id == ID_PADDEV && HIWORD(w) == CBN_DROPDOWN) { LReadPadDevice(); LFillPadDevices(); return 0; }
@@ -1452,11 +1529,6 @@ static int RunLauncher(void) {
         SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)L"1.5x");
         SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)TR(L"2x (1080p: 4K)", L"2x (1080p: 4K)"));
         SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)L"3x (1080p: 6K)"); SendMessageW(L.intRes, CB_ADDSTRING, 0, (LPARAM)L"4x (1080p: 8K)");
-        LMake(L"STATIC", TR(L"Fluidit\x00e0:", L"Frame rate:"), 0, S(286), S(336), S(80), S(20), 0);
-        L.fps = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, S(370), S(332), S(164), S(200), ID_FPS);
-        SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)TR(L"60 fps (originale)", L"60 fps (original)"));
-        SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)L"120 fps"); SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)L"240 fps");
-        SendMessageW(L.fps, CB_ADDSTRING, 0, (LPARAM)TR(L"Senza limite", L"Unlimited"));
         LMake(L"STATIC", TR(L"Nitidezza:", L"Sharpness:"), 0, S(346), S(184), S(66), S(20), 0);
         L.sharp = LMake(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, S(414), S(180), S(120), S(300), ID_SHARP);
         for (int i = 0; i <= 10; i++) { wchar_t v2[24]; wsprintfW(v2, i ? L"%d%%" : TR(L"Spenta", L"Off"), i * 10); SendMessageW(L.sharp, CB_ADDSTRING, 0, (LPARAM)v2); }
@@ -1716,6 +1788,7 @@ static INT_PTR WINAPI HookDialogBoxParamA(HINSTANCE inst, LPCSTR tmpl, HWND pare
         g_profile = LinkClaimLocal();
         CfgLoadProfile();
     }
+    MonFollow();                            /* another monitor than last time: its own settings */
     if (GetEnvironmentVariableA("RB_AUTOSTART", env, sizeof(env)) && env[0] == '1') {
         LBuildResolutions();
         play = 1;
@@ -1726,7 +1799,7 @@ static INT_PTR WINAPI HookDialogBoxParamA(HINSTANCE inst, LPCSTR tmpl, HWND pare
         play = play == 1;
     }
     if (!play) return 2;                    /* IDCANCEL: the game quits */
-    CfgSave();
+    CfgSave(); MonSave();
     if (g_texExtractNow) {                  /* this run only: small window, no link, texture extraction */
         int ow = g_cfg.width, oh = g_cfg.height, owin = g_cfg.windowed, od = g_cfg.disp, oa = g_cfg.aspect;
         g_cfg.width = 640; g_cfg.height = 480; g_cfg.windowed = 1; g_cfg.disp = 1; g_cfg.aspect = 0;
